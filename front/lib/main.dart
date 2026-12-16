@@ -3,12 +3,25 @@ import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'package:supabase_flutter/supabase_flutter.dart';
+
+import 'memo_store.dart';
 import 'my_memos_page.dart';
+import 'nearby_memos.dart';
+import 'supabase_memo_repository.dart';
+import 'wall_ar.dart';
 import 'stick_memo_page.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  // 카메라 대기하면 iOS Safari에서 흰 화면으로 멈춤 → UI 먼저 띄움
+  const url = String.fromEnvironment('SUPABASE_URL');
+  const key = String.fromEnvironment('SUPABASE_PUBLISHABLE_KEY');
+  if (url.isNotEmpty && key.isNotEmpty) {
+    await Supabase.initialize(url: url, publishableKey: key);
+    MemoStore.instance.repository = SupabaseMemoRepository(
+      Supabase.instance.client,
+    );
+  }
   runApp(const YogiApp());
 }
 
@@ -49,6 +62,11 @@ class _CameraHomeScreenState extends State<CameraHomeScreen> {
 
   // 하단 탭: 0 주변 / 1 붙이기 / 2 내메모
   int _tabIndex = 0;
+  Future<List<MemoNote>>? _nearby;
+  bool _openingWallAr = false;
+
+  bool get _usesWallAr =>
+      WallAr.isAvailable && MemoStore.instance.repository != null;
 
   @override
   void initState() {
@@ -60,7 +78,15 @@ class _CameraHomeScreenState extends State<CameraHomeScreen> {
       ),
     );
     // 다음 프레임 후 카메라 시도 — UI 먼저 그림
-    WidgetsBinding.instance.addPostFrameCallback((_) => _initCamera());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (_usesWallAr) {
+        _openWallAr();
+      } else {
+        _initCamera();
+        if (MemoStore.instance.repository != null) _refreshNearby();
+      }
+    });
   }
 
   Future<void> _initCamera() async {
@@ -124,16 +150,52 @@ class _CameraHomeScreenState extends State<CameraHomeScreen> {
     super.dispose();
   }
 
+  Future<void> _openWallAr() async {
+    if (_openingWallAr) return;
+    setState(() => _openingWallAr = true);
+    String? action;
+    try {
+      final notes = await MemoStore.instance.nearby(anchoredOnly: true);
+      if (!mounted) return;
+      action = await WallAr.discover(notes);
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            error is MemoLocationException
+                ? error.message
+                : '벽에 붙인 메모를 불러올 수 없어요',
+          ),
+        ),
+      );
+    } finally {
+      if (mounted) setState(() => _openingWallAr = false);
+    }
+    if (!mounted) return;
+    if (action == 'compose') await _onTab(1);
+    if (action == 'mine') await _onTab(2);
+  }
+
+  void _refreshNearby() {
+    if (_usesWallAr) {
+      _openWallAr();
+      return;
+    }
+    setState(() => _nearby = MemoStore.instance.nearby());
+  }
+
   Future<void> _onTab(int index) async {
     setState(() => _tabIndex = index);
 
     if (index == 1) {
       // 붙이기 → 포스트잇 작성
-      final saved = await Navigator.of(context).push<bool>(
-        MaterialPageRoute(builder: (_) => const StickMemoPage()),
-      );
+      final saved = await Navigator.of(context)
+          .push<bool>(MaterialPageRoute(builder: (_) => const StickMemoPage()));
       if (!mounted) return;
+      setState(() => _tabIndex = 0);
       if (saved == true) {
+        _refreshNearby();
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
             content: Text('메모를 붙였어요'),
@@ -146,22 +208,16 @@ class _CameraHomeScreenState extends State<CameraHomeScreen> {
     }
 
     if (index == 2) {
-      // 내메모 목록
-      await Navigator.of(context).push(
-        MaterialPageRoute(builder: (_) => const MyMemosPage()),
-      );
+      await Navigator.of(context)
+          .push(MaterialPageRoute(builder: (_) => const MyMemosPage()));
+      if (mounted) {
+        setState(() => _tabIndex = 0);
+        _refreshNearby();
+      }
       return;
     }
 
-    // 주변: 아직 GPS/서버 없음
-    ScaffoldMessenger.of(context).hideCurrentSnackBar();
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text('주변 메모 — 준비 중'),
-        duration: Duration(milliseconds: 900),
-        behavior: SnackBarBehavior.floating,
-      ),
-    );
+    _refreshNearby();
   }
 
   @override
@@ -185,10 +241,7 @@ class _CameraHomeScreenState extends State<CameraHomeScreen> {
                   gradient: LinearGradient(
                     begin: Alignment.topCenter,
                     end: Alignment.bottomCenter,
-                    colors: [
-                      Color(0x99000000),
-                      Color(0x00000000),
-                    ],
+                    colors: [Color(0x99000000), Color(0x00000000)],
                   ),
                 ),
                 child: SizedBox(height: 120),
@@ -210,13 +263,18 @@ class _CameraHomeScreenState extends State<CameraHomeScreen> {
             ),
           ),
 
+          if (!_usesWallAr && _nearby != null)
+            Positioned(
+              left: 16,
+              right: 16,
+              bottom: MediaQuery.paddingOf(context).bottom + 110,
+              child: NearbyMemos(result: _nearby!, onRetry: _refreshNearby),
+            ),
+
           // 3) 하단 포스트잇 메뉴 — 카메라와 무관하게 항상 표시
           Align(
             alignment: Alignment.bottomCenter,
-            child: _PostItBottomBar(
-              selectedIndex: _tabIndex,
-              onTap: _onTab,
-            ),
+            child: _PostItBottomBar(selectedIndex: _tabIndex, onTap: _onTab),
           ),
         ],
       ),
@@ -224,6 +282,15 @@ class _CameraHomeScreenState extends State<CameraHomeScreen> {
   }
 
   Widget _buildCameraLayer() {
+    if (_usesWallAr) {
+      return Center(
+        child: FilledButton.icon(
+          onPressed: _openingWallAr ? null : _openWallAr,
+          icon: const Icon(Icons.photo_camera_outlined),
+          label: Text(_openingWallAr ? 'AR 카메라 여는 중' : 'AR 카메라 열기'),
+        ),
+      );
+    }
     final controller = _controller;
     if (_initializing) {
       return const ColoredBox(
@@ -265,11 +332,7 @@ class _CameraPlaceholder extends StatelessWidget {
         gradient: LinearGradient(
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
-          colors: [
-            Color(0xFF1B2430),
-            Color(0xFF3D2C29),
-            Color(0xFF2A3A2E),
-          ],
+          colors: [Color(0xFF1B2430), Color(0xFF3D2C29), Color(0xFF2A3A2E)],
         ),
       ),
       child: Center(
@@ -307,10 +370,7 @@ class _CameraPlaceholder extends StatelessWidget {
 
 /// 하단 메뉴 — 가운데만 포스트잇 버튼
 class _PostItBottomBar extends StatelessWidget {
-  const _PostItBottomBar({
-    required this.selectedIndex,
-    required this.onTap,
-  });
+  const _PostItBottomBar({required this.selectedIndex, required this.onTap});
 
   final int selectedIndex;
   final ValueChanged<int> onTap;
@@ -360,7 +420,11 @@ class _PostItBottomBar extends StatelessWidget {
                     child: const Column(
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [
-                        Icon(Icons.push_pin, color: Color(0xFFC62828), size: 20),
+                        Icon(
+                          Icons.push_pin,
+                          color: Color(0xFFC62828),
+                          size: 20,
+                        ),
                         SizedBox(height: 2),
                         Text(
                           '붙이기',

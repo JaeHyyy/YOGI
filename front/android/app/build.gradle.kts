@@ -47,3 +47,8 @@ kotlin {
 flutter {
     source = "../.."
 }
+
+dependencies {
+    implementation("com.google.ar:core:1.54.0")
+    implementation("com.google.android.gms:play-services-auth:21.5.1")
+}

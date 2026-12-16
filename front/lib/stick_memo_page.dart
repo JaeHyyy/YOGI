@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 
 import 'memo_store.dart';
+import 'wall_ar.dart';
 
 /// 포스트잇에 글/사진 붙이는 작성 화면
 class StickMemoPage extends StatefulWidget {
@@ -17,7 +18,10 @@ class _StickMemoPageState extends State<StickMemoPage> {
   final _textController = TextEditingController();
   final _picker = ImagePicker();
   Uint8List? _photoBytes;
+  String? _photoMime;
   bool _saving = false;
+  bool _publishing = false;
+  String? _cloudAnchorId;
 
   @override
   void dispose() {
@@ -35,12 +39,25 @@ class _StickMemoPageState extends State<StickMemoPage> {
     if (file == null) return;
     final bytes = await file.readAsBytes();
     if (!mounted) return;
-    setState(() => _photoBytes = bytes);
+    setState(() {
+      _photoBytes = bytes;
+      _photoMime =
+          file.mimeType ??
+          switch (file.name.split('.').last.toLowerCase()) {
+            'png' => 'image/png',
+            'webp' => 'image/webp',
+            'gif' => 'image/gif',
+            'heic' => 'image/heic',
+            'heif' => 'image/heif',
+            _ => 'image/jpeg',
+          };
+    });
   }
 
   void _clearPhoto() => setState(() => _photoBytes = null);
 
   Future<void> _save() async {
+    if (_saving) return;
     final text = _textController.text.trim();
     if (text.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -53,7 +70,39 @@ class _StickMemoPageState extends State<StickMemoPage> {
     }
 
     setState(() => _saving = true);
-    MemoStore.instance.add(text: text, photoBytes: _photoBytes);
+    try {
+      if (WallAr.isAvailable && MemoStore.instance.repository != null) {
+        _cloudAnchorId ??= await WallAr.place(text);
+        if (!mounted) return;
+        if (_cloudAnchorId == null) {
+          setState(() => _saving = false);
+          return;
+        }
+      }
+      setState(() => _publishing = true);
+      await MemoStore.instance.add(
+        text: text,
+        photoBytes: _photoBytes,
+        photoMime: _photoMime,
+        cloudAnchorId: _cloudAnchorId,
+      );
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _saving = false;
+        _publishing = false;
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            error is MemoLocationException
+                ? error.message
+                : '메모를 저장할 수 없어요. 다시 시도해주세요',
+          ),
+        ),
+      );
+      return;
+    }
     if (!mounted) return;
     Navigator.of(context).pop(true); // 저장 완료
   }
@@ -66,11 +115,23 @@ class _StickMemoPageState extends State<StickMemoPage> {
         backgroundColor: Colors.transparent,
         elevation: 0,
         title: const Text('메모 붙이기'),
+        bottom: _publishing
+            ? const PreferredSize(
+                preferredSize: Size.fromHeight(3),
+                child: LinearProgressIndicator(),
+              )
+            : null,
         actions: [
           TextButton(
             onPressed: _saving ? null : _save,
             child: Text(
-              '붙이기',
+              _publishing
+                  ? '메모 저장 중'
+                  : WallAr.isAvailable &&
+                        MemoStore.instance.repository != null &&
+                        _cloudAnchorId == null
+                  ? '위치 고르기'
+                  : '붙이기',
               style: TextStyle(
                 color: _saving ? Colors.white38 : const Color(0xFFFFF59D),
                 fontWeight: FontWeight.w800,
@@ -140,7 +201,7 @@ class _StickMemoPageState extends State<StickMemoPage> {
                           child: Stack(
                             fit: StackFit.expand,
                             children: [
-                              Image.memory(_photoBytes!, fit: BoxFit.cover),
+                              Image.memory(_photoBytes!, fit: BoxFit.contain),
                               Positioned(
                                 top: 6,
                                 right: 6,
@@ -175,9 +236,7 @@ class _StickMemoPageState extends State<StickMemoPage> {
             OutlinedButton.icon(
               onPressed: _photoBytes == null ? _pickPhoto : null,
               icon: const Icon(Icons.add_photo_alternate_outlined),
-              label: Text(
-                _photoBytes == null ? '사진 추가 (최대 1장)' : '사진이 이미 있어요',
-              ),
+              label: Text(_photoBytes == null ? '사진 추가 (최대 1장)' : '사진이 이미 있어요'),
               style: OutlinedButton.styleFrom(
                 foregroundColor: const Color(0xFFFFF59D),
                 side: const BorderSide(color: Color(0x66FFF59D)),

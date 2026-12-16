@@ -36,6 +36,8 @@ dependencies:
   cupertino_icons: ^1.0.8
   camera: ^0.12.1
   image_picker: ^1.2.4
+  geolocator: ^14.1.2
+  supabase_flutter: ^2.18.3
 
 dev_dependencies:
   flutter_test:

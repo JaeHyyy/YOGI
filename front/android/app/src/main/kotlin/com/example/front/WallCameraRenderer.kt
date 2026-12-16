@@ -1,0 +1,504 @@
+package com.example.front
+
+import android.graphics.Bitmap
+import android.opengl.GLES11Ext.GL_TEXTURE_EXTERNAL_OES
+import android.opengl.GLES20.*
+import android.opengl.GLSurfaceView
+import android.opengl.Matrix
+import android.os.SystemClock
+import android.util.Log
+import com.google.ar.core.Anchor
+import com.google.ar.core.Coordinates2d
+import com.google.ar.core.DepthPoint
+import com.google.ar.core.Frame
+import com.google.ar.core.HitResult
+import com.google.ar.core.HostCloudAnchorFuture
+import com.google.ar.core.Plane
+import com.google.ar.core.Point
+import com.google.ar.core.Pose
+import com.google.ar.core.Session
+import com.google.ar.core.TrackingFailureReason
+import com.google.ar.core.TrackingState
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
+import javax.microedition.khronos.egl.EGLConfig
+import javax.microedition.khronos.opengles.GL10
+import kotlin.math.abs
+import kotlin.math.sqrt
+
+internal class WallCameraRenderer(
+    private val rotation: () -> Int,
+    private val memos: List<Pair<String, WallMemo>>,
+    private val draft: Bitmap?,
+    private val updateOverlay: (List<ProjectedMemo>) -> Unit,
+    private val updateTarget: (Boolean) -> Unit,
+    private val updateSaveButton: (Boolean, String) -> Unit,
+    private val updateScanPoints: (List<Pair<Float, Float>>) -> Unit,
+    private val updateStatus: (String) -> Unit,
+    private val onHosted: (String) -> Unit,
+) : GLSurfaceView.Renderer {
+    @Volatile var session: Session? = null
+    private val latestTap = AtomicReference<Pair<Float, Float>?>(null)
+    private val hostRequested = AtomicBoolean(false)
+    private val completed = ConcurrentLinkedQueue<() -> Unit>()
+    private val resolved = mutableListOf<Pair<Anchor, WallMemo>>()
+    private var pending: Anchor? = null
+    private var hosting = false
+    private var hostFuture: HostCloudAnchorFuture? = null
+    private var hostDeadline = 0L
+    private var queuedAt: Long? = null
+    private var saved = false
+    private var scanPoints = emptyList<FloatArray>()
+    private var scanOrigin: FloatArray? = null
+    private var resolveStarted = false
+    private var resolvesRemaining = 0
+    private var authorizationFailed = false
+    private var width = 0
+    private var height = 0
+    private var texture = 0
+    private var program = 0
+    private var textureBound = false
+    private var positionAttribute = 0
+    private var uvAttribute = 0
+    private var sampler = 0
+    private val vertices = bufferOf(-1f, -1f, 1f, -1f, -1f, 1f, 1f, 1f)
+    private val uv = bufferOf(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f)
+    private val view = FloatArray(16)
+    private val projection = FloatArray(16)
+    private val viewProjection = FloatArray(16)
+    private var previousStatus: String? = null
+    private var nextTargetCheck = 0L
+    private var showTapErrorUntil = 0L
+    private var placementScan: PlacementScan? = null
+    private var nextQualityCheck = 0L
+    private var quality: Session.FeatureMapQuality? = null
+
+    private class PlacementScan(val origin: FloatArray, val ray: FloatArray, val deadline: Long) {
+        var candidate: Pose? = null
+        var consistentFrames = 0
+        var nextSample = 0L
+    }
+
+    fun tap(x: Float, y: Float) { latestTap.set(x to y) }
+    fun requestHost() { hostRequested.set(true) }
+
+    override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
+        val names = IntArray(1)
+        glGenTextures(1, names, 0)
+        texture = names[0]
+        textureBound = false
+        glBindTexture(GL_TEXTURE_EXTERNAL_OES, texture)
+        glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_MIN_FILTER, GL_LINEAR)
+        glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_MAG_FILTER, GL_LINEAR)
+        glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE)
+        glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE)
+
+        program = glCreateProgram()
+        val vertex = shader(GL_VERTEX_SHADER, """
+            attribute vec2 position;
+            attribute vec2 texCoord;
+            varying vec2 cameraUv;
+            void main() {
+                gl_Position = vec4(position, 0.0, 1.0);
+                cameraUv = texCoord;
+            }
+        """.trimIndent())
+        val fragment = shader(GL_FRAGMENT_SHADER, """
+            #extension GL_OES_EGL_image_external : require
+            precision mediump float;
+            uniform samplerExternalOES cameraTexture;
+            varying vec2 cameraUv;
+            void main() { gl_FragColor = texture2D(cameraTexture, cameraUv); }
+        """.trimIndent())
+        glAttachShader(program, vertex)
+        glAttachShader(program, fragment)
+        glLinkProgram(program)
+        glDeleteShader(vertex)
+        glDeleteShader(fragment)
+        positionAttribute = glGetAttribLocation(program, "position")
+        uvAttribute = glGetAttribLocation(program, "texCoord")
+        sampler = glGetUniformLocation(program, "cameraTexture")
+    }
+
+    override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
+        this.width = width
+        this.height = height
+        glViewport(0, 0, width, height)
+    }
+
+    override fun onDrawFrame(gl: GL10?) {
+        glClear(GL_COLOR_BUFFER_BIT)
+        val active = session ?: return
+        if (width == 0 || height == 0) return
+        try {
+            if (!textureBound) {
+                active.setCameraTextureName(texture)
+                textureBound = true
+            }
+            active.setDisplayGeometry(rotation(), width, height)
+            val frame = active.update()
+            if (frame.timestamp != 0L) drawCamera(frame)
+            while (true) (completed.poll() ?: break).invoke()
+
+            val camera = frame.camera
+            if (camera.trackingState != TrackingState.TRACKING) {
+                updateOverlay(emptyList())
+                updateTarget(false)
+                latestTap.set(null)
+                updateScanPoints(emptyList())
+                quality = null
+                nextQualityCheck = 0L
+                if (handleSaveTimeout(SystemClock.elapsedRealtime())) return
+                if (!hosting && !saved) publishStatus(when (camera.trackingFailureReason) {
+                    TrackingFailureReason.INSUFFICIENT_LIGHT -> "벽이 어두워요. 불을 켜거나 밝은 쪽을 비추세요"
+                    TrackingFailureReason.EXCESSIVE_MOTION -> "폰을 너무 빨리 움직이고 있어요. 천천히 옆으로 움직이세요"
+                    TrackingFailureReason.INSUFFICIENT_FEATURES -> "벽의 모서리, 무늬, 액자처럼 특징이 있는 곳을 비추세요"
+                    else -> "카메라가 위치를 잡는 중이에요. 폰을 천천히 움직이세요"
+                })
+                return
+            }
+            if (draft == null && resolveStarted && resolvesRemaining > 0 && resolved.isEmpty()) {
+                publishStatus("메모를 붙인 벽을 천천히 비춰보세요")
+            }
+
+            camera.getViewMatrix(view, 0)
+            camera.getProjectionMatrix(projection, 0, 0.05f, 50f)
+            Matrix.multiplyMM(viewProjection, 0, projection, 0, view, 0)
+            if (draft == null) startResolves(active)
+            else updatePlacement(active, frame)
+            val eye = camera.pose.translation
+            val visible = resolved.mapNotNull { (anchor, memo) -> project(anchor, memo.preview, eye, memo) }.toMutableList()
+            pending?.let { anchor -> draft?.let { project(anchor, it, eye) } }?.let(visible::add)
+            updateOverlay(visible.sortedByDescending { it.distance })
+            updateScanPoints(scanPoints.mapNotNull(::screenPoint))
+        } catch (error: Exception) {
+            publishStatus("AR 카메라를 사용할 수 없어요 (" + error.javaClass.simpleName + ")")
+            updateOverlay(emptyList())
+        }
+    }
+
+    private fun updatePlacement(active: Session, frame: Frame) {
+        val now = SystemClock.elapsedRealtime()
+        if (hosting || saved) {
+            latestTap.set(null)
+            hostRequested.set(false)
+            handleSaveTimeout(now)
+            return
+        }
+        if (handleSaveTimeout(now)) return
+        if (pending == null && placementScan == null && now >= nextTargetCheck) {
+            nextTargetCheck = now + 150
+            val ready = hitWall(frame, width / 2f, height / 2f) != null
+            updateTarget(ready)
+            if (now >= showTapErrorUntil) {
+                publishStatus(if (ready) "벽을 찾았어요. 원하는 자리를 탭하세요"
+                    else "벽을 찾는 중이에요. 큰 벽은 모서리와 붙일 위치가 함께 보이게 비춰보세요")
+            }
+        }
+
+        var initialHit: HitResult? = null
+        latestTap.getAndSet(null)?.takeIf { queuedAt == null }?.let { (x, y) ->
+            val inverse = FloatArray(16)
+            if (!Matrix.invertM(inverse, 0, viewProjection, 0)) return@let
+            val clip = floatArrayOf(2f * x / width - 1f, 1f - 2f * y / height, -1f, 1f)
+            val world = FloatArray(4)
+            Matrix.multiplyMV(world, 0, inverse, 0, clip, 0)
+            if (abs(world[3]) < 0.0001f) return@let
+            val origin = frame.camera.pose.translation
+            val direction = FloatArray(3) { i -> world[i] / world[3] - origin[i] }
+            placementScan = PlacementScan(origin, direction, now + 4000)
+            pending?.detach()
+            pending = null
+            updateSaveButton(false, "여기에 붙이기")
+            quality = null
+            initialHit = hitWall(frame, x, y)
+            publishStatus("선택한 위치를 잡는 중이에요. 붙일 곳을 보면서 폰을 조금 옆으로 움직이세요")
+        }
+        placementScan?.let { scan ->
+            if (now >= scan.deadline) {
+                placementScan = null
+                showTapErrorUntil = now + 2500
+                publishStatus("선택한 자리의 벽을 찾지 못했어요. 문틀이나 모서리와 함께 비춘 뒤 다시 탭하세요")
+            } else if (now >= scan.nextSample) {
+                scan.nextSample = now + 95
+                val hit = initialHit ?: selectWallHit(frame.hitTest(scan.origin, 0, scan.ray, 0))
+                if (hit == null) {
+                    scan.candidate = null
+                    scan.consistentFrames = 0
+                } else {
+                    val previous = scan.candidate
+                    val pose = hit.hitPose
+                    scan.consistentFrames = if (previous != null && posesAgree(previous, pose)) {
+                        scan.consistentFrames + 1
+                    } else 1
+                    if (scan.consistentFrames == 1) scan.candidate = pose
+                    if (scan.consistentFrames >= 3) {
+                        pending = hit.createAnchor()
+                        placementScan = null
+                        nextQualityCheck = 0L
+                        updateSaveButton(true, "여기에 붙이기")
+                        publishStatus("자리를 잡았어요. 여기에 붙이기를 한 번 누르세요")
+                    }
+                }
+            }
+        }
+        val anchor = pending ?: return
+        if (hostRequested.getAndSet(false) && queuedAt == null) {
+            queuedAt = now
+            scanOrigin = frame.camera.pose.translation
+            updateSaveButton(false, "벽 기억 중")
+            nextQualityCheck = 0L
+            publishStatus("포스트잇을 보면서 폰을 옆으로 조금 옮겨요")
+        }
+        val started = queuedAt ?: return
+        if (anchor.trackingState != TrackingState.TRACKING) {
+            publishStatus("포스트잇이 있는 쪽을 다시 비춰주세요")
+            return
+        }
+        if (now >= nextQualityCheck) {
+            nextQualityCheck = now + 400L
+            quality = active.estimateFeatureMapQualityForHosting(frame.camera.pose)
+            scanPoints = runCatching { collectWallPoints(frame, anchor.pose) }.getOrDefault(emptyList())
+            if (quality == Session.FeatureMapQuality.INSUFFICIENT) {
+                val eye = frame.camera.pose.translation
+                val origin = scanOrigin ?: eye
+                val moved = (eye[0] - origin[0]) * (eye[0] - origin[0]) +
+                    (eye[2] - origin[2]) * (eye[2] - origin[2]) >= 0.0225f
+                publishStatus(if (now - started >= 7000 || moved) {
+                    "포스트잇과 문틀이나 벽 모서리를 같이 비춰주세요"
+                } else {
+                    "포스트잇을 보면서 폰을 옆으로 조금 옮겨요"
+                })
+                return
+            }
+        }
+        if (quality != Session.FeatureMapQuality.SUFFICIENT && quality != Session.FeatureMapQuality.GOOD) return
+        if (screenPoint(anchor.pose.translation) == null) {
+            publishStatus("포스트잇이 다시 보이면 자동으로 저장해요")
+            return
+        }
+        queuedAt = null
+        scanPoints = emptyList()
+        hosting = true
+        hostDeadline = now + 20000L
+        updateSaveButton(false, "위치 저장 중")
+        publishStatus("벽 위치를 저장하는 중이에요. 잠시만 기다려주세요")
+        try {
+            hostFuture = active.hostCloudAnchorAsync(anchor, 365) { id, state ->
+                completed.add {
+                    hosting = false
+                    hostFuture = null
+                    when {
+                        state == Anchor.CloudAnchorState.SUCCESS && !id.isNullOrEmpty() -> {
+                            saved = true
+                            onHosted(id)
+                        }
+                        state == Anchor.CloudAnchorState.ERROR_NOT_AUTHORIZED ->
+                            allowSaveRetry("공유 AR 설정을 확인해주세요")
+                        state == Anchor.CloudAnchorState.ERROR_HOSTING_SERVICE_UNAVAILABLE ->
+                            allowSaveRetry("공유 서버에 연결하지 못했어요. 네트워크를 확인하고 다시 눌러주세요")
+                        else -> allowSaveRetry("위치를 저장하지 못했어요. 다시 눌러주세요 (" + state.name + ")")
+                    }
+                }
+            }
+        } catch (error: Exception) {
+            hosting = false
+            allowSaveRetry("위치를 저장하지 못했어요. 다시 눌러주세요")
+        }
+    }
+
+    private fun handleSaveTimeout(now: Long): Boolean {
+        if (hosting && now >= hostDeadline && hostFuture?.cancel() == true) {
+            hostFuture = null
+            hosting = false
+            allowSaveRetry("위치 저장이 지연됐어요. 네트워크를 확인하고 다시 눌러주세요")
+            return true
+        }
+        val started = queuedAt ?: return false
+        if (now - started < 16000L) return false
+        allowSaveRetry("벽을 충분히 기억하지 못했어요. 문틀이나 모서리를 함께 비추고 다시 눌러주세요")
+        return true
+    }
+
+    private fun allowSaveRetry(message: String) {
+        queuedAt = null
+        scanPoints = emptyList()
+        updateSaveButton(true, "다시 시도")
+        publishStatus(message)
+    }
+
+    private fun collectWallPoints(frame: Frame, wall: Pose): List<FloatArray> {
+        val points = frame.acquirePointCloud()
+        try {
+            val values = points.points
+            val normal = wall.yAxis
+            val result = mutableListOf<FloatArray>()
+            var i = 0
+            while (i + 3 < values.limit() && result.size < 80) {
+                val x = values.get(i) - wall.tx()
+                val y = values.get(i + 1) - wall.ty()
+                val z = values.get(i + 2) - wall.tz()
+                if (values.get(i + 3) >= 0.55f && x * x + y * y + z * z < 0.85f &&
+                    abs(normal[0] * x + normal[1] * y + normal[2] * z) < 0.12f
+                ) result.add(floatArrayOf(values.get(i), values.get(i + 1), values.get(i + 2)))
+                i += 4
+            }
+            return result
+        } finally {
+            points.release()
+        }
+    }
+
+    private fun screenPoint(world: FloatArray): Pair<Float, Float>? {
+        val clip = FloatArray(4)
+        Matrix.multiplyMV(clip, 0, viewProjection, 0, floatArrayOf(world[0], world[1], world[2], 1f), 0)
+        if (clip[3] < 0.05f) return null
+        val x = clip[0] / clip[3]
+        val y = clip[1] / clip[3]
+        if (abs(x) > 1f || abs(y) > 1f) return null
+        return (x + 1f) * width / 2f to (1f - y) * height / 2f
+    }
+
+    private fun posesAgree(first: Pose, second: Pose): Boolean {
+        val a = first.translation
+        val b = second.translation
+        val n = first.yAxis
+        val m = second.yAxis
+        val distanceSquared = a.indices.sumOf { i ->
+            val delta = (a[i] - b[i]).toDouble()
+            delta * delta
+        }
+        return distanceSquared <= 0.045 * 0.045 &&
+            n[0] * m[0] + n[1] * m[1] + n[2] * m[2] >= 0.94f
+    }
+
+    private fun hitWall(frame: Frame, x: Float, y: Float): HitResult? =
+        selectWallHit(frame.hitTest(x, y))
+
+    private fun selectWallHit(hits: List<HitResult>): HitResult? {
+        val wall = hits.firstOrNull { hit ->
+            val plane = hit.trackable as? Plane
+            plane?.type == Plane.Type.VERTICAL && plane.isPoseInPolygon(hit.hitPose)
+        }
+        val depth = hits.firstOrNull { hit ->
+            hit.trackable is DepthPoint && abs(hit.hitPose.yAxis[1]) <= 0.35f
+        }
+        if (depth != null && (wall == null || depth.distance + 0.10f < wall.distance)) return depth
+        return wall ?: hits.firstOrNull { hit ->
+            val point = hit.trackable as? Point
+            point?.orientationMode == Point.OrientationMode.ESTIMATED_SURFACE_NORMAL &&
+                abs(hit.hitPose.yAxis[1]) <= 0.35f
+        }
+    }
+
+    private fun startResolves(active: Session) {
+        if (resolveStarted) return
+        resolveStarted = true
+        if (memos.isEmpty()) {
+            publishStatus("근처에 벽에 붙인 메모가 없어요")
+            return
+        }
+        resolvesRemaining = memos.size
+        publishStatus("메모를 붙인 벽을 천천히 비춰보세요")
+        for ((id, memo) in memos) {
+            try {
+                active.resolveCloudAnchorAsync(id) { anchor, state ->
+                    completed.add {
+                        if (state == Anchor.CloudAnchorState.SUCCESS && anchor != null) {
+                            resolved.add(anchor to memo)
+                        }
+                        if (state == Anchor.CloudAnchorState.ERROR_NOT_AUTHORIZED) authorizationFailed = true
+                        finishResolve()
+                    }
+                }
+            } catch (_: Exception) {
+                finishResolve()
+            }
+        }
+    }
+
+    private fun finishResolve() {
+        resolvesRemaining--
+        if (resolved.isNotEmpty()) publishStatus("벽의 포스트잇을 탭하면 글과 사진을 볼 수 있어요")
+        else if (resolvesRemaining == 0) publishStatus(
+            if (authorizationFailed) "공유 AR을 쓰려면 Google Cloud에서 YOGI 앱을 등록해야 해요"
+            else "메모 위치를 찾지 못했어요. 벽을 비춘 뒤 화면을 다시 열어주세요",
+        )
+    }
+
+    private fun project(anchor: Anchor, bitmap: Bitmap, eye: FloatArray, memo: WallMemo? = null): ProjectedMemo? {
+        if (anchor.trackingState != TrackingState.TRACKING) return null
+        val pose: Pose = anchor.pose
+        val n = pose.yAxis
+        val deltaX = eye[0] - pose.tx()
+        val deltaY = eye[1] - pose.ty()
+        val deltaZ = eye[2] - pose.tz()
+        if (n[0] * deltaX + n[1] * deltaY + n[2] * deltaZ <= 0f) return null
+
+        val rightLength = sqrt(n[0] * n[0] + n[2] * n[2])
+        if (rightLength < 0.1f) return null
+        val rx = n[2] / rightLength
+        val rz = -n[0] / rightLength
+        val ux = n[1] * rz
+        val uy = n[2] * rx - n[0] * rz
+        val uz = -n[1] * rx
+        val clip = FloatArray(4)
+        val corners = FloatArray(8)
+        val half = 0.09f
+        val offsets = floatArrayOf(-half, half, half, half, half, -half, -half, -half)
+        val world = floatArrayOf(0f, 0f, 0f, 1f)
+        for (i in 0..3) {
+            val side = offsets[i * 2]
+            val up = offsets[i * 2 + 1]
+            world[0] = pose.tx() + rx * side + ux * up
+            world[1] = pose.ty() + uy * up
+            world[2] = pose.tz() + rz * side + uz * up
+            Matrix.multiplyMV(clip, 0, viewProjection, 0, world, 0)
+            if (clip[3] < 0.05f) return null
+            corners[i * 2] = (clip[0] / clip[3] + 1f) * width / 2f
+            corners[i * 2 + 1] = (1f - clip[1] / clip[3]) * height / 2f
+        }
+        return ProjectedMemo(bitmap, corners, deltaX * deltaX + deltaY * deltaY + deltaZ * deltaZ, memo)
+    }
+
+    private fun publishStatus(message: String) {
+        if (previousStatus == message) return
+        previousStatus = message
+        Log.d("YogiWallAr", message)
+        updateStatus(message)
+    }
+
+    private fun drawCamera(frame: Frame) {
+        vertices.position(0)
+        uv.position(0)
+        frame.transformCoordinates2d(
+            Coordinates2d.OPENGL_NORMALIZED_DEVICE_COORDINATES, vertices,
+            Coordinates2d.TEXTURE_NORMALIZED, uv,
+        )
+        vertices.position(0)
+        uv.position(0)
+        glUseProgram(program)
+        glActiveTexture(GL_TEXTURE0)
+        glBindTexture(GL_TEXTURE_EXTERNAL_OES, texture)
+        glUniform1i(sampler, 0)
+        glEnableVertexAttribArray(positionAttribute)
+        glEnableVertexAttribArray(uvAttribute)
+        glVertexAttribPointer(positionAttribute, 2, GL_FLOAT, false, 0, vertices)
+        glVertexAttribPointer(uvAttribute, 2, GL_FLOAT, false, 0, uv)
+        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4)
+        glDisableVertexAttribArray(positionAttribute)
+        glDisableVertexAttribArray(uvAttribute)
+    }
+
+    private fun shader(type: Int, code: String): Int = glCreateShader(type).also {
+        glShaderSource(it, code)
+        glCompileShader(it)
+    }
+}
+
+private fun bufferOf(vararg values: Float) =
+    ByteBuffer.allocateDirect(values.size * Float.SIZE_BYTES).order(ByteOrder.nativeOrder())
+        .asFloatBuffer().apply { put(values); position(0) }
