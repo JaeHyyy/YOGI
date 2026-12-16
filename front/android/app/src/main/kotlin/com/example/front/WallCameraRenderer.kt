@@ -33,6 +33,8 @@ internal class WallCameraRenderer(
     private val rotation: () -> Int,
     private val memos: List<Pair<String, WallMemo>>,
     private val draft: Bitmap?,
+    private val draftSizeCm: Int,
+    private val mineOnly: Boolean,
     private val updateOverlay: (List<ProjectedMemo>) -> Unit,
     private val updateTarget: (Boolean) -> Unit,
     private val updateSaveButton: (Boolean, String) -> Unit,
@@ -398,7 +400,7 @@ internal class WallCameraRenderer(
         if (resolveStarted) return
         resolveStarted = true
         if (memos.isEmpty()) {
-            publishStatus("근처에 벽에 붙인 메모가 없어요")
+            publishStatus(if (mineOnly) "근처에 내가 붙인 메모가 없어요" else "근처에 벽에 붙인 메모가 없어요")
             return
         }
         resolvesRemaining = memos.size
@@ -447,7 +449,7 @@ internal class WallCameraRenderer(
         val uz = -n[1] * rx
         val clip = FloatArray(4)
         val corners = FloatArray(8)
-        val half = 0.09f
+        val half = (memo?.sizeCm ?: draftSizeCm) / 200f
         val offsets = floatArrayOf(-half, half, half, half, half, -half, -half, -half)
         val world = floatArrayOf(0f, 0f, 0f, 1f)
         for (i in 0..3) {

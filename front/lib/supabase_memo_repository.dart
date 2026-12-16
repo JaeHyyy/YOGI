@@ -10,7 +10,7 @@ class SupabaseMemoRepository implements MemoRepository {
   final SupabaseClient _client;
   Future<void>? _signingIn;
 
-  static const fields = 'id, body, created_at, photo_path';
+  static const fields = 'id, body, created_at, photo_path, size_cm, design';
   static const bucket = 'memo-photos';
 
   Future<void> _ensureSession() async {
@@ -40,11 +40,16 @@ class SupabaseMemoRepository implements MemoRepository {
     double latitude,
     double longitude, {
     bool anchoredOnly = false,
+    bool mineOnly = false,
   }) async {
     await _ensureSession();
     final rows = await _client.rpc<List<dynamic>>(
-      anchoredOnly ? 'nearby_wall_memos' : 'nearby_memos',
-      params: {'lat': latitude, 'lng': longitude},
+      anchoredOnly ? 'nearby_wall_memos_v2' : 'nearby_memos',
+      params: {
+        'lat': latitude,
+        'lng': longitude,
+        if (anchoredOnly) 'mine_only': mineOnly,
+      },
     );
     return rows.cast<Map<String, dynamic>>().map(_read).toList();
   }
@@ -55,6 +60,8 @@ class SupabaseMemoRepository implements MemoRepository {
     Uint8List? photoBytes,
     String? photoMime, {
     String? cloudAnchorId,
+    int sizeCm = 18,
+    String design = 'yellow',
   }) async {
     final position = await currentMemoPosition();
     await _ensureSession();
@@ -88,6 +95,8 @@ class SupabaseMemoRepository implements MemoRepository {
           'longitude': position.longitude,
           'photo_path': path,
           'cloud_anchor_id': ?cloudAnchorId,
+          'size_cm': sizeCm,
+          'design': design,
         })
         .select(fields)
         .single();
@@ -118,6 +127,8 @@ class SupabaseMemoRepository implements MemoRepository {
       id: row['id'] as String,
       text: row['body'] as String,
       cloudAnchorId: row['cloud_anchor_id'] as String?,
+      sizeCm: row['size_cm'] as int? ?? 18,
+      design: row['design'] as String? ?? 'yellow',
       createdAt: DateTime.parse(row['created_at'] as String).toLocal(),
       photoUrl: path == null
           ? null

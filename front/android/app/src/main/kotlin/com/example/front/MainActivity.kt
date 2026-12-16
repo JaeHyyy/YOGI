@@ -24,6 +24,11 @@ class MainActivity : FlutterActivity() {
 
                 val intent = Intent(this, WallArActivity::class.java)
                     .putExtra("placement", call.method == "place")
+                    .putExtra("mineOnly", call.argument<Boolean>("mineOnly") ?: false)
+                    .putExtra("size", call.argument<Int>("size") ?: 18)
+                    .putExtra("design", call.argument<String>("design"))
+                    .putExtra("sizes", call.argument<List<Int>>("sizes").orEmpty().toIntArray())
+                    .putExtra("designs", ArrayList(call.argument<List<String>>("designs").orEmpty()))
                     .putExtra("preview", call.argument<String>("preview"))
                     .putExtra("ids", ArrayList(call.argument<List<String>>("ids").orEmpty()))
                     .putExtra("texts", ArrayList(call.argument<List<String>>("texts").orEmpty()))

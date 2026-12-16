@@ -10,6 +10,8 @@ class MemoNote {
     this.photoBytes,
     this.photoUrl,
     this.cloudAnchorId,
+    this.sizeCm = 18,
+    this.design = 'yellow',
   });
 
   final String id;
@@ -18,6 +20,8 @@ class MemoNote {
   final Uint8List? photoBytes;
   final String? photoUrl;
   final String? cloudAnchorId;
+  final int sizeCm;
+  final String design;
 }
 
 abstract interface class MemoRepository {
@@ -26,12 +30,15 @@ abstract interface class MemoRepository {
     double latitude,
     double longitude, {
     bool anchoredOnly = false,
+    bool mineOnly = false,
   });
   Future<MemoNote> add(
     String text,
     Uint8List? photoBytes,
     String? photoMime, {
     String? cloudAnchorId,
+    int sizeCm = 18,
+    String design = 'yellow',
   });
   Future<void> remove(MemoNote note);
 }
@@ -58,7 +65,10 @@ class MemoStore extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<List<MemoNote>> nearby({bool anchoredOnly = false}) async {
+  Future<List<MemoNote>> nearby({
+    bool anchoredOnly = false,
+    bool mineOnly = false,
+  }) async {
     final remote = repository;
     if (remote == null) return notes;
     final position = await currentMemoPosition();
@@ -66,6 +76,7 @@ class MemoStore extends ChangeNotifier {
       position.latitude,
       position.longitude,
       anchoredOnly: anchoredOnly,
+      mineOnly: mineOnly,
     );
   }
 
@@ -74,6 +85,8 @@ class MemoStore extends ChangeNotifier {
     Uint8List? photoBytes,
     String? photoMime,
     String? cloudAnchorId,
+    int sizeCm = 18,
+    String design = 'yellow',
   }) async {
     final now = DateTime.now();
     final remote = repository;
@@ -83,12 +96,16 @@ class MemoStore extends ChangeNotifier {
             text: text.trim(),
             createdAt: now,
             photoBytes: photoBytes,
+            sizeCm: sizeCm,
+            design: design,
           )
         : await remote.add(
             text.trim(),
             photoBytes,
             photoMime,
             cloudAnchorId: cloudAnchorId,
+            sizeCm: sizeCm,
+            design: design,
           );
     _revision++;
     _notes.removeWhere((existing) => existing.id == note.id);

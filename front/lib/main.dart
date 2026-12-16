@@ -64,6 +64,7 @@ class _CameraHomeScreenState extends State<CameraHomeScreen> {
   int _tabIndex = 0;
   Future<List<MemoNote>>? _nearby;
   bool _openingWallAr = false;
+  bool _mineOnly = false;
 
   bool get _usesWallAr =>
       WallAr.isAvailable && MemoStore.instance.repository != null;
@@ -155,9 +156,12 @@ class _CameraHomeScreenState extends State<CameraHomeScreen> {
     setState(() => _openingWallAr = true);
     String? action;
     try {
-      final notes = await MemoStore.instance.nearby(anchoredOnly: true);
+      final notes = await MemoStore.instance.nearby(
+        anchoredOnly: true,
+        mineOnly: _mineOnly,
+      );
       if (!mounted) return;
-      action = await WallAr.discover(notes);
+      action = await WallAr.discover(notes, mineOnly: _mineOnly);
     } catch (error) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -173,6 +177,11 @@ class _CameraHomeScreenState extends State<CameraHomeScreen> {
       if (mounted) setState(() => _openingWallAr = false);
     }
     if (!mounted) return;
+    if (action == 'toggleMine') {
+      _mineOnly = !_mineOnly;
+      await _openWallAr();
+      return;
+    }
     if (action == 'compose') await _onTab(1);
     if (action == 'mine') await _onTab(2);
   }

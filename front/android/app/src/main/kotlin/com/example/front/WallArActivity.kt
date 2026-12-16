@@ -52,6 +52,9 @@ class WallArActivity : Activity() {
         val ids = intent.getStringArrayListExtra("ids").orEmpty()
         val texts = intent.getStringArrayListExtra("texts").orEmpty()
         val photos = intent.getStringArrayListExtra("photos").orEmpty()
+        val sizes = intent.getIntArrayExtra("sizes") ?: intArrayOf()
+        val designs = intent.getStringArrayListExtra("designs").orEmpty()
+        val mineOnly = intent.getBooleanExtra("mineOnly", false)
         val overlay = MemoOverlay(this, placement)
         status = TextView(this).apply {
             text = if (placement) "벽의 모서리나 무늬를 가운데에 두고 휴대폰을 옆으로 조금 움직이세요" else "메모를 붙인 벽을 비춰보세요"
@@ -64,9 +67,16 @@ class WallArActivity : Activity() {
             rotation = { windowManager.defaultDisplay.rotation },
             memos = ids.zip(texts).mapIndexed { index, (id, text) ->
                 val photo = photos.getOrNull(index)?.takeIf(String::isNotBlank)
-                id to WallMemo(text, photo, memoBitmap(text, photo != null))
+                id to WallMemo(text, photo,
+                    memoBitmap(text, photo != null, designs.getOrNull(index) ?: "yellow"),
+                    sizes.getOrNull(index) ?: 18)
             },
-            draft = if (placement) memoBitmap(intent.getStringExtra("preview").orEmpty()) else null,
+            draft = if (placement) memoBitmap(
+                intent.getStringExtra("preview").orEmpty(),
+                design = intent.getStringExtra("design") ?: "yellow",
+            ) else null,
+            draftSizeCm = intent.getIntExtra("size", 18),
+            mineOnly = mineOnly,
             updateOverlay = overlay::show,
             updateTarget = overlay::showTarget,
             updateSaveButton = { enabled, label -> runOnUiThread {
@@ -114,7 +124,17 @@ class WallArActivity : Activity() {
                 bottomMargin = dp(12)
             }
             addView(status, statusLayout)
-            addView(actions, actionsLayout)
+            val controls = LinearLayout(this@WallArActivity).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                if (!placement) {
+                    addView(action(if (mineOnly) "내 메모만 보는 중 · 전체 보기" else "내 메모만 보기") {
+                        finishWith("toggleMine")
+                    })
+                }
+                addView(actions)
+            }
+            addView(controls, actionsLayout)
             setOnApplyWindowInsetsListener { _, insets ->
                 val top: Int
                 val bottom: Int
@@ -139,7 +159,7 @@ class WallArActivity : Activity() {
                 statusLayout.setMargins(left + dp(12), top + dp(12), right + dp(12), 0)
                 actionsLayout.setMargins(left + dp(12), 0, right + dp(12), bottom + dp(12))
                 status.layoutParams = statusLayout
-                actions.layoutParams = actionsLayout
+                controls.layoutParams = actionsLayout
                 insets
             }
             requestApplyInsets()
@@ -297,7 +317,7 @@ class WallArActivity : Activity() {
     }
 }
 
-internal data class WallMemo(val text: String, val photoUrl: String?, val preview: Bitmap)
+internal data class WallMemo(val text: String, val photoUrl: String?, val preview: Bitmap, val sizeCm: Int)
 internal data class ProjectedMemo(
     val bitmap: Bitmap,
     val corners: FloatArray,
@@ -401,10 +421,22 @@ private class MemoOverlay(activity: Activity, private val placement: Boolean) : 
 
 private const val MEMO_PIXELS = 384
 
-private fun memoBitmap(text: String, hasPhoto: Boolean = false): Bitmap {
+private fun memoBitmap(text: String, hasPhoto: Boolean = false, design: String = "yellow"): Bitmap {
     val bitmap = Bitmap.createBitmap(MEMO_PIXELS, MEMO_PIXELS, Bitmap.Config.ARGB_8888)
     val canvas = Canvas(bitmap)
-    canvas.drawColor(Color.rgb(255, 245, 157))
+    canvas.drawColor(when (design) {
+        "mint" -> Color.rgb(204, 243, 219)
+        "pink" -> Color.rgb(255, 221, 232)
+        "blue" -> Color.rgb(214, 235, 255)
+        "paper" -> Color.rgb(255, 248, 235)
+        else -> Color.rgb(255, 245, 157)
+    })
+    if (design == "paper") {
+        val line = Paint().apply { color = Color.argb(36, 81, 59, 42); strokeWidth = 2f }
+        for (y in 65 until MEMO_PIXELS step 42) {
+            canvas.drawLine(20f, y.toFloat(), (MEMO_PIXELS - 20).toFloat(), y.toFloat(), line)
+        }
+    }
     val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.rgb(45, 39, 19)
         textSize = 36f

@@ -22,6 +22,15 @@ class _StickMemoPageState extends State<StickMemoPage> {
   bool _saving = false;
   bool _publishing = false;
   String? _cloudAnchorId;
+  int _sizeCm = 28;
+  String _design = 'yellow';
+  static const _designs = {
+    'yellow': ('노랑', Color(0xFFFFF59D)),
+    'mint': ('민트', Color(0xFFCCF3DB)),
+    'pink': ('분홍', Color(0xFFFFDDE8)),
+    'blue': ('하늘', Color(0xFFD6EBFF)),
+    'paper': ('종이', Color(0xFFFFF8EB)),
+  };
 
   @override
   void dispose() {
@@ -72,7 +81,7 @@ class _StickMemoPageState extends State<StickMemoPage> {
     setState(() => _saving = true);
     try {
       if (WallAr.isAvailable && MemoStore.instance.repository != null) {
-        _cloudAnchorId ??= await WallAr.place(text);
+        _cloudAnchorId ??= await WallAr.place(text, _sizeCm, _design);
         if (!mounted) return;
         if (_cloudAnchorId == null) {
           setState(() => _saving = false);
@@ -85,6 +94,8 @@ class _StickMemoPageState extends State<StickMemoPage> {
         photoBytes: _photoBytes,
         photoMime: _photoMime,
         cloudAnchorId: _cloudAnchorId,
+        sizeCm: _sizeCm,
+        design: _design,
       );
     } catch (error) {
       if (!mounted) return;
@@ -145,13 +156,43 @@ class _StickMemoPageState extends State<StickMemoPage> {
         child: ListView(
           padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
           children: [
-            // 실제 포스트잇 느낌 카드
+            Text('벽에 표시될 크기 · $_sizeCm cm'),
+            Wrap(
+              spacing: 8,
+              children: [
+                for (final size in [18, 28, 40, 60])
+                  ChoiceChip(
+                    label: Text('$size cm'),
+                    selected: _sizeCm == size,
+                    onSelected: _saving
+                        ? null
+                        : (_) => setState(() => _sizeCm = size),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            const Text('메모 디자인'),
+            Wrap(
+              spacing: 8,
+              children: [
+                for (final entry in _designs.entries)
+                  ChoiceChip(
+                    avatar: CircleAvatar(backgroundColor: entry.value.$2),
+                    label: Text(entry.value.$1),
+                    selected: _design == entry.key,
+                    onSelected: _saving
+                        ? null
+                        : (_) => setState(() => _design = entry.key),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 14),
             Transform.rotate(
               angle: -0.02,
               child: Container(
                 padding: const EdgeInsets.fromLTRB(18, 20, 18, 18),
                 decoration: BoxDecoration(
-                  color: const Color(0xFFFFF59D),
+                  color: _designs[_design]!.$2,
                   borderRadius: BorderRadius.circular(4),
                   boxShadow: const [
                     BoxShadow(
@@ -241,15 +282,6 @@ class _StickMemoPageState extends State<StickMemoPage> {
                 foregroundColor: const Color(0xFFFFF59D),
                 side: const BorderSide(color: Color(0x66FFF59D)),
                 padding: const EdgeInsets.symmetric(vertical: 14),
-              ),
-            ),
-            const SizedBox(height: 10),
-            Text(
-              '지금은 기기에만 저장돼요. 서버 연동은 다음 단계.',
-              textAlign: TextAlign.center,
-              style: TextStyle(
-                color: Colors.white.withValues(alpha: 0.45),
-                fontSize: 12,
               ),
             ),
           ],

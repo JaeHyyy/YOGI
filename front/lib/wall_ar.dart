@@ -9,13 +9,23 @@ class WallAr {
   static bool get isAvailable =>
       !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
 
-  static Future<String?> place(String text) =>
-      _channel.invokeMethod<String>('place', {'preview': text});
+  static Future<String?> place(String text, int sizeCm, String design) =>
+      _channel.invokeMethod<String>('place', {
+        'preview': text,
+        'size': sizeCm,
+        'design': design,
+      });
 
-  static Future<String?> discover(List<MemoNote> notes) {
+  static Future<String?> discover(
+    List<MemoNote> notes, {
+    required bool mineOnly,
+  }) {
     final anchored = notes.where((note) => note.cloudAnchorId != null).toList();
     return _channel.invokeMethod<String>('discover', {
       'ids': anchored.map((note) => note.cloudAnchorId!).toList(),
+      'mineOnly': mineOnly,
+      'sizes': anchored.map((note) => note.sizeCm).toList(),
+      'designs': anchored.map((note) => note.design).toList(),
       'texts': anchored.map((note) => note.text).toList(),
       'photos': anchored.map((note) => note.photoUrl ?? '').toList(),
     });
