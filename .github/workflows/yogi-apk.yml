@@ -39,16 +39,30 @@ jobs:
           fi
       - name: Build test APK
         env:
-          URL: ${{ vars.SUPABASE_URL || secrets.SUPABASE_URL }}
-          KEY: ${{ vars.SUPABASE_PUBLISHABLE_KEY || secrets.SUPABASE_PUBLISHABLE_KEY }}
+          URL: ${{ vars.SUPABASE_URL || secrets.SUPABASE_URL || 'https://zuuhgjwnvcccdywppnbd.supabase.co' }}
+          KEY: ${{ vars.SUPABASE_PUBLISHABLE_KEY || secrets.SUPABASE_PUBLISHABLE_KEY || 'sb_publishable_dC2Lddh9Es-bqAYBJXe_Ww_kDYhM1Sp' }}
         run: |
-          if [[ -z "$URL" || -z "$KEY" ]]; then
-            echo "::warning::Supabase disabled"
-          fi
+          curl -fsS --max-time 30 --retry 2 -o /dev/null -H "apikey: $KEY" "$URL/auth/v1/settings"
           flutter build apk --release --build-number="$GITHUB_RUN_NUMBER" \
             --dart-define="SUPABASE_URL=$URL" \
             --dart-define="SUPABASE_PUBLISHABLE_KEY=$KEY"
           cp build/app/outputs/flutter-apk/app-release.apk "YOGI-$GITHUB_RUN_NUMBER.apk"
+      - name: Verify APK and report signing certificate
+        env:
+          EXPECTED: ${{ vars.YOGI_NOTE10_CERT_SHA256 }}
+        run: |
+          tools=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          apk="YOGI-$GITHUB_RUN_NUMBER.apk"
+          "$tools/aapt" dump badging "$apk" | grep '^package:'
+          "$tools/apksigner" verify --print-certs "$apk" | tee "$RUNNER_TEMP/certs"
+          fingerprint=$(awk '/Signer #1 certificate SHA-256 digest:/ {print $NF}' "$RUNNER_TEMP/certs")
+          test -n "$fingerprint"
+          if [[ -n "$EXPECTED" ]]; then
+            expected=${EXPECTED//:/}
+            [[ "${expected,,}" == "${fingerprint,,}" ]] || { echo "::error::Note10 certificate mismatch"; exit 1; }
+          else
+            echo "::warning::Note10 signing certificate unknown"
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: YOGI-${{ github.run_number }}
