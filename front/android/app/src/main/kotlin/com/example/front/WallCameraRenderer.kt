@@ -17,6 +17,7 @@ import com.google.ar.core.Plane
 import com.google.ar.core.Point
 import com.google.ar.core.Pose
 import com.google.ar.core.Session
+import com.google.ar.core.StreetscapeGeometry
 import com.google.ar.core.TrackingFailureReason
 import com.google.ar.core.TrackingState
 import java.nio.ByteBuffer
@@ -33,6 +34,7 @@ internal class WallCameraRenderer(
     private val rotation: () -> Int,
     private val memos: List<Pair<String, WallMemo>>,
     private val draft: Bitmap?,
+    private val buildingMode: Boolean,
     private val draftSizeCm: Int,
     private val mineOnly: Boolean,
     private val updateOverlay: (List<ProjectedMemo>) -> Unit,
@@ -48,6 +50,10 @@ internal class WallCameraRenderer(
     private val completed = ConcurrentLinkedQueue<() -> Unit>()
     private val resolved = mutableListOf<Pair<Anchor, WallMemo>>()
     private var pending: Anchor? = null
+    private var buildingId: String? = null
+    private var buildingSaveEnabled = false
+    private val pendingBuildings = memos.filter { (id, _) -> id.startsWith("geo1:") }.toMutableList()
+
     private var hosting = false
     private var hostFuture: HostCloudAnchorFuture? = null
     private var hostDeadline = 0L
@@ -167,10 +173,14 @@ internal class WallCameraRenderer(
             }
 
             camera.getViewMatrix(view, 0)
-            camera.getProjectionMatrix(projection, 0, 0.05f, 50f)
+            camera.getProjectionMatrix(projection, 0, 0.05f, 1000f)
             Matrix.multiplyMM(viewProjection, 0, projection, 0, view, 0)
-            if (draft == null) startResolves(active)
-            else updatePlacement(active, frame)
+            if (draft == null) {
+                startResolves(active)
+                resolveBuildings(active)
+            } else if (buildingMode) {
+                updateBuildingPlacement(active, frame)
+            } else updatePlacement(active, frame)
             val eye = camera.pose.translation
             val visible = resolved.mapNotNull { (anchor, memo) -> project(anchor, memo.preview, eye, memo) }.toMutableList()
             pending?.let { anchor -> draft?.let { project(anchor, it, eye) } }?.let(visible::add)
@@ -270,7 +280,7 @@ internal class WallCameraRenderer(
                 val moved = (eye[0] - origin[0]) * (eye[0] - origin[0]) +
                     (eye[2] - origin[2]) * (eye[2] - origin[2]) >= 0.0225f
                 publishStatus(if (now - started >= 7000 || moved) {
-                    "포스트잇과 문틀이나 벽 모서리를 같이 비춰주세요"
+                    "벽 가까이에서 포스트잇과 모서리를 함께 비춰주세요"
                 } else {
                     "포스트잇을 보면서 폰을 옆으로 조금 옮겨요"
                 })
@@ -396,6 +406,93 @@ internal class WallCameraRenderer(
         }
     }
 
+    private fun updateBuildingPlacement(active: Session, frame: Frame) {
+        if (saved) return
+        val earth = active.earth
+        if (earth == null || earth.earthState != com.google.ar.core.Earth.EarthState.ENABLED) {
+            updateTarget(false)
+            publishStatus("이 기기에서 건물 위치를 사용할 수 없어요. 가까운 벽 모드를 사용해주세요")
+            return
+        }
+        if (earth.trackingState != TrackingState.TRACKING ||
+            earth.cameraGeospatialPose.horizontalAccuracy > 8.0 ||
+            earth.cameraGeospatialPose.orientationYawAccuracy > 10.0) {
+            latestTap.set(null)
+            updateTarget(false)
+            if (buildingSaveEnabled) {
+                buildingSaveEnabled = false
+                updateSaveButton(false, "여기에 붙이기")
+            }
+            publishStatus("건물 위치를 찾는 중이에요. 야외에서 건물과 주변 거리를 비춰주세요")
+            return
+        }
+        fun buildingHit(x: Float, y: Float): HitResult? = frame.hitTest(x, y).firstOrNull {
+            val geometry = it.trackable as? StreetscapeGeometry
+            geometry?.type == StreetscapeGeometry.Type.BUILDING &&
+                geometry.trackingState == TrackingState.TRACKING && abs(it.hitPose.yAxis[1]) < 0.5f
+        }
+        val now = SystemClock.elapsedRealtime()
+        latestTap.getAndSet(null)?.let { (x, y) ->
+            val hit = buildingHit(x, y)
+            if (hit == null) {
+                showTapErrorUntil = now + 2500
+                publishStatus("여기서는 외벽 정보를 찾지 못했어요. 야외에서 인식되는 외벽을 탭해주세요")
+            } else {
+                val anchor = hit.trackable.createAnchor(hit.hitPose)
+                val location = earth.getGeospatialPose(hit.hitPose)
+                pending?.detach()
+                pending = anchor
+                buildingId = (listOf("geo1", location.latitude, location.longitude, location.altitude) +
+                    location.eastUpSouthQuaternion.toList()).joinToString(":")
+            }
+        }
+        val id = buildingId
+        val readyToSave = id != null && pending?.trackingState == TrackingState.TRACKING
+        if (buildingSaveEnabled != readyToSave) {
+            buildingSaveEnabled = readyToSave
+            updateSaveButton(readyToSave, "여기에 붙이기")
+        }
+        if (now >= nextTargetCheck) {
+            nextTargetCheck = now + 350L
+            val target = buildingHit(width / 2f, height / 2f) != null
+            updateTarget(target)
+            if (now >= showTapErrorUntil) publishStatus(when {
+                readyToSave -> "외벽 위치를 잡았어요. 여기에 붙이기를 눌러주세요"
+                target -> "건물 외벽을 찾았어요. 붙일 자리를 탭하세요"
+                else -> "인식되는 건물 외벽을 가운데에 맞춰주세요"
+            })
+        }
+        if (hostRequested.getAndSet(false) && readyToSave && id != null) {
+            saved = true
+            onHosted(id)
+        }
+    }
+
+    private fun resolveBuildings(active: Session) {
+        if (pendingBuildings.isEmpty()) return
+        val earth = active.earth
+        if (earth == null || earth.earthState != com.google.ar.core.Earth.EarthState.ENABLED) {
+            repeat(pendingBuildings.size) { finishResolve() }
+            pendingBuildings.clear()
+            return
+        }
+        if (earth.trackingState != TrackingState.TRACKING ||
+            earth.cameraGeospatialPose.horizontalAccuracy > 8.0 ||
+            earth.cameraGeospatialPose.orientationYawAccuracy > 10.0) return
+        for ((id, memo) in pendingBuildings) {
+            val parts = id.split(':')
+            val numbers = parts.drop(1).mapNotNull(String::toDoubleOrNull)
+            if (parts.size == 8 && numbers.size == 7 && numbers.all(Double::isFinite)) {
+                runCatching {
+                    earth.createAnchor(numbers[0], numbers[1], numbers[2], numbers[3].toFloat(),
+                        numbers[4].toFloat(), numbers[5].toFloat(), numbers[6].toFloat())
+                }.getOrNull()?.let { resolved.add(it to memo) }
+            }
+            finishResolve()
+        }
+        pendingBuildings.clear()
+    }
+
     private fun startResolves(active: Session) {
         if (resolveStarted) return
         resolveStarted = true
@@ -406,6 +503,7 @@ internal class WallCameraRenderer(
         resolvesRemaining = memos.size
         publishStatus("메모를 붙인 벽을 천천히 비춰보세요")
         for ((id, memo) in memos) {
+            if (id.startsWith("geo1:")) continue
             try {
                 active.resolveCloudAnchorAsync(id) { anchor, state ->
                     completed.add {

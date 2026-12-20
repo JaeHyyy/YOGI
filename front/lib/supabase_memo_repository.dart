@@ -63,7 +63,13 @@ class SupabaseMemoRepository implements MemoRepository {
     int sizeCm = 18,
     String design = 'yellow',
   }) async {
-    final position = await currentMemoPosition();
+    final parts = cloudAnchorId?.split(':');
+    final geospatial = parts?.length == 8 && parts?.first == 'geo1';
+    final position = geospatial ? null : await currentMemoPosition();
+    final latitude = geospatial ? double.parse(parts![1]) : position!.latitude;
+    final longitude = geospatial
+        ? double.parse(parts![2])
+        : position!.longitude;
     await _ensureSession();
     String? path;
     if (photoBytes != null) {
@@ -91,8 +97,8 @@ class SupabaseMemoRepository implements MemoRepository {
         .from('memos')
         .insert({
           'body': text,
-          'latitude': position.latitude,
-          'longitude': position.longitude,
+          'latitude': latitude,
+          'longitude': longitude,
           'photo_path': path,
           'cloud_anchor_id': ?cloudAnchorId,
           'size_cm': sizeCm,

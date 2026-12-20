@@ -3,6 +3,9 @@ package com.example.front
 import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
+import android.app.Dialog
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.ColorDrawable
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
@@ -38,6 +41,9 @@ import java.net.URI
 import javax.net.ssl.HttpsURLConnection
 
 class WallArActivity : Activity() {
+    private var buildingMode = false
+    private var needsGeospatial = false
+    private var locationRequested = false
     private var session: Session? = null
     private var installRequested = false
     private var surfaceRunning = false
@@ -52,6 +58,8 @@ class WallArActivity : Activity() {
         val ids = intent.getStringArrayListExtra("ids").orEmpty()
         val texts = intent.getStringArrayListExtra("texts").orEmpty()
         val photos = intent.getStringArrayListExtra("photos").orEmpty()
+        buildingMode = intent.getBooleanExtra("building", false)
+        needsGeospatial = buildingMode || ids.any { it.startsWith("geo1:") }
         val sizes = intent.getIntArrayExtra("sizes") ?: intArrayOf()
         val designs = intent.getStringArrayListExtra("designs").orEmpty()
         val mineOnly = intent.getBooleanExtra("mineOnly", false)
@@ -75,6 +83,7 @@ class WallArActivity : Activity() {
                 intent.getStringExtra("preview").orEmpty(),
                 design = intent.getStringExtra("design") ?: "yellow",
             ) else null,
+            buildingMode = buildingMode,
             draftSizeCm = intent.getIntExtra("size", 18),
             mineOnly = mineOnly,
             updateOverlay = overlay::show,
@@ -200,13 +209,24 @@ class WallArActivity : Activity() {
             requestPermissions(arrayOf(Manifest.permission.CAMERA), CAMERA_REQUEST)
             return
         }
+        if (buildingMode && !locationRequested &&
+            checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+            locationRequested = true
+            requestPermissions(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION,
+                Manifest.permission.ACCESS_COARSE_LOCATION), LOCATION_REQUEST)
+            return
+        }
         startAr()
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, results: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, results)
+        if (requestCode == LOCATION_REQUEST) {
+            startAr()
+            return
+        }
         if (requestCode != CAMERA_REQUEST) return
-        if (results.firstOrNull() == PackageManager.PERMISSION_GRANTED) startAr()
+        if (results.firstOrNull() == PackageManager.PERMISSION_GRANTED) requestCamera()
         else status.text = "설정에서 YOGI의 카메라 접근을 허용해주세요"
     }
 
@@ -219,12 +239,23 @@ class WallArActivity : Activity() {
                     installRequested = true
                     return
                 }
+                if (needsGeospatial && checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+                    if (buildingMode) {
+                        status.text = "건물에 붙이려면 앱 설정에서 정확한 위치 권한을 허용해주세요"
+                        return
+                    }
+                    needsGeospatial = false
+                }
                 Session(this).also { created ->
                     session = created
                     created.configure(Config(created).apply {
                         planeFindingMode = Config.PlaneFindingMode.VERTICAL
                         cloudAnchorMode = Config.CloudAnchorMode.ENABLED
                         focusMode = Config.FocusMode.AUTO
+                        if (needsGeospatial && created.isGeospatialModeSupported(Config.GeospatialMode.ENABLED)) {
+                            geospatialMode = Config.GeospatialMode.ENABLED
+                            streetscapeGeometryMode = Config.StreetscapeGeometryMode.ENABLED
+                        }
                         if (created.isDepthModeSupported(Config.DepthMode.AUTOMATIC)) {
                             depthMode = Config.DepthMode.AUTOMATIC
                         }
@@ -265,23 +296,57 @@ class WallArActivity : Activity() {
     }
 
     private fun openMemo(memo: WallMemo) {
+        val dialog = Dialog(this)
+        val ink = Color.rgb(36, 36, 31)
         val body = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(24), dp(12), dp(24), dp(16))
+            setPadding(dp(24), dp(18), dp(24), dp(28))
+            background = GradientDrawable().apply {
+                setColor(Color.rgb(255, 250, 230))
+                cornerRadii = floatArrayOf(dp(28).toFloat(), dp(28).toFloat(), dp(28).toFloat(), dp(28).toFloat(), 0f, 0f, 0f, 0f)
+            }
+            addView(TextView(context).apply {
+                text = "붙여둔 메모"
+                setTextColor(ink)
+                setTypeface(typeface, android.graphics.Typeface.BOLD)
+                textSize = 14f
+                setPadding(0, 0, 0, dp(18))
+            })
             addView(TextView(context).apply {
                 text = memo.text
-                textSize = 17f
+                textSize = 22f
+                setTextColor(ink)
+                setLineSpacing(dp(4).toFloat(), 1f)
             })
         }
-        val dialog = AlertDialog.Builder(this)
-            .setTitle("벽에 붙인 메모")
-            .setView(ScrollView(this).apply { addView(body) })
-            .setPositiveButton("닫기", null)
-            .show()
-        dialog.window?.setGravity(Gravity.BOTTOM)
+        val scroll = ScrollView(this).apply {
+            addView(body)
+            isFillViewport = true
+        }
+        val sheet = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = GradientDrawable().apply {
+                setColor(Color.rgb(255, 250, 230))
+                cornerRadii = floatArrayOf(dp(28).toFloat(), dp(28).toFloat(), dp(28).toFloat(), dp(28).toFloat(), 0f, 0f, 0f, 0f)
+            }
+            addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
+            addView(action("닫기") { dialog.dismiss() }.apply {
+                setTextColor(ink)
+            }, LinearLayout.LayoutParams(-1, dp(52)).apply {
+                setMargins(dp(18), 0, dp(18), dp(12))
+            })
+        }
+        dialog.setContentView(sheet)
+        dialog.show()
+        dialog.window?.apply {
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            setGravity(Gravity.BOTTOM)
+            setLayout(-1, (resources.displayMetrics.heightPixels * 0.62f).toInt())
+        }
         val photo = memo.photoUrl ?: return
         val feedback = TextView(this).apply {
             text = "사진 불러오는 중"
+            setTextColor(ink)
             setPadding(0, dp(12), 0, 0)
         }
         body.addView(feedback)
@@ -314,6 +379,7 @@ class WallArActivity : Activity() {
 
     private companion object {
         const val CAMERA_REQUEST = 491
+        const val LOCATION_REQUEST = 492
     }
 }
 

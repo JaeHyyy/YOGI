@@ -81,9 +81,7 @@ class _CameraHomeScreenState extends State<CameraHomeScreen> {
     // 다음 프레임 후 카메라 시도 — UI 먼저 그림
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      if (_usesWallAr) {
-        _openWallAr();
-      } else {
+      if (!_usesWallAr) {
         _initCamera();
         if (MemoStore.instance.repository != null) _refreshNearby();
       }
@@ -204,7 +202,7 @@ class _CameraHomeScreenState extends State<CameraHomeScreen> {
       if (!mounted) return;
       setState(() => _tabIndex = 0);
       if (saved == true) {
-        _refreshNearby();
+        if (!_usesWallAr) _refreshNearby();
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
             content: Text('메모를 붙였어요'),
@@ -221,7 +219,7 @@ class _CameraHomeScreenState extends State<CameraHomeScreen> {
           .push(MaterialPageRoute(builder: (_) => const MyMemosPage()));
       if (mounted) {
         setState(() => _tabIndex = 0);
-        _refreshNearby();
+        if (!_usesWallAr) _refreshNearby();
       }
       return;
     }
@@ -293,11 +291,25 @@ class _CameraHomeScreenState extends State<CameraHomeScreen> {
   Widget _buildCameraLayer() {
     if (_usesWallAr) {
       return Center(
-        child: FilledButton.icon(
-          onPressed: _openingWallAr ? null : _openWallAr,
-          icon: const Icon(Icons.photo_camera_outlined),
-          label: Text(_openingWallAr ? 'AR 카메라 여는 중' : 'AR 카메라 열기'),
-        ),
+        child: _openingWallAr
+            ? const CircularProgressIndicator()
+            : const Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    Icons.sticky_note_2_rounded,
+                    size: 62,
+                    color: Color(0xFFFFE38A),
+                  ),
+                  SizedBox(height: 18),
+                  Text(
+                    '이 장소에 한마디',
+                    style: TextStyle(fontSize: 27, fontWeight: FontWeight.w700),
+                  ),
+                  SizedBox(height: 8),
+                  Text('주변의 메모를 찾아보거나 새 메모를 붙여보세요.'),
+                ],
+              ),
       );
     }
     final controller = _controller;

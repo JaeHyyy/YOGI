@@ -9,12 +9,17 @@ class WallAr {
   static bool get isAvailable =>
       !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
 
-  static Future<String?> place(String text, int sizeCm, String design) =>
-      _channel.invokeMethod<String>('place', {
-        'preview': text,
-        'size': sizeCm,
-        'design': design,
-      });
+  static Future<String?> place(
+    String text,
+    int sizeCm,
+    String design, {
+    bool building = false,
+  }) => _channel.invokeMethod<String>('place', {
+    'preview': text,
+    'size': sizeCm,
+    'design': design,
+    'building': building,
+  });
 
   static Future<String?> discover(
     List<MemoNote> notes, {

@@ -23,6 +23,7 @@ class _StickMemoPageState extends State<StickMemoPage> {
   bool _publishing = false;
   String? _cloudAnchorId;
   int _sizeCm = 28;
+  bool _building = false;
   String _design = 'yellow';
   static const _designs = {
     'yellow': ('노랑', Color(0xFFFFF59D)),
@@ -81,7 +82,12 @@ class _StickMemoPageState extends State<StickMemoPage> {
     setState(() => _saving = true);
     try {
       if (WallAr.isAvailable && MemoStore.instance.repository != null) {
-        _cloudAnchorId ??= await WallAr.place(text, _sizeCm, _design);
+        _cloudAnchorId ??= await WallAr.place(
+          text,
+          _sizeCm,
+          _design,
+          building: _building,
+        );
         if (!mounted) return;
         if (_cloudAnchorId == null) {
           setState(() => _saving = false);
@@ -117,6 +123,48 @@ class _StickMemoPageState extends State<StickMemoPage> {
     if (!mounted) return;
     Navigator.of(context).pop(true); // 저장 완료
   }
+
+  Future<void> _customSize() async {
+    var value = '';
+    final cm = await showDialog<int>(
+      context: context,
+      builder: (context) => StatefulBuilder(
+        builder: (context, update) {
+          final meters = double.tryParse(value.replaceAll(',', '.'));
+          final valid = meters != null && meters >= 0.18 && meters <= 100;
+          return AlertDialog(
+            title: const Text('메모 크기'),
+            content: TextField(
+              autofocus: true,
+              keyboardType: const TextInputType.numberWithOptions(
+                decimal: true,
+              ),
+              decoration: const InputDecoration(
+                labelText: '한 변 (m)',
+                helperText: '0.18 ~ 100 m',
+              ),
+              onChanged: (text) => update(() => value = text.trim()),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(context),
+                child: const Text('취소'),
+              ),
+              FilledButton(
+                onPressed: valid
+                    ? () => Navigator.pop(context, (meters * 100).round())
+                    : null,
+                child: const Text('적용'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+    if (cm != null && mounted) setState(() => _sizeCm = cm);
+  }
+
+  String _sizeLabel(int cm) => cm < 100 ? '$cm cm' : '${cm / 100} m';
 
   @override
   Widget build(BuildContext context) {
@@ -156,18 +204,32 @@ class _StickMemoPageState extends State<StickMemoPage> {
         child: ListView(
           padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
           children: [
-            Text('벽에 표시될 크기 · $_sizeCm cm'),
+            if (WallAr.isAvailable && MemoStore.instance.repository != null)
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('멀리 있는 건물에 붙이기'),
+                subtitle: const Text('야외에서 외벽이 인식되는 곳에서 사용할 수 있어요'),
+                value: _building,
+                onChanged: _saving || _cloudAnchorId != null
+                    ? null
+                    : (value) => setState(() => _building = value),
+              ),
+            Text('메모 한 변 · ${_sizeLabel(_sizeCm)}'),
             Wrap(
               spacing: 8,
               children: [
-                for (final size in [18, 28, 40, 60])
+                for (final size in [18, 28, 40, 60, 200, 1000, 3000])
                   ChoiceChip(
-                    label: Text('$size cm'),
+                    label: Text(_sizeLabel(size)),
                     selected: _sizeCm == size,
                     onSelected: _saving
                         ? null
                         : (_) => setState(() => _sizeCm = size),
                   ),
+                ActionChip(
+                  label: const Text('직접 입력'),
+                  onPressed: _saving ? null : _customSize,
+                ),
               ],
             ),
             const SizedBox(height: 10),

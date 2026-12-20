@@ -25,6 +25,7 @@ class MainActivity : FlutterActivity() {
                 val intent = Intent(this, WallArActivity::class.java)
                     .putExtra("placement", call.method == "place")
                     .putExtra("mineOnly", call.argument<Boolean>("mineOnly") ?: false)
+                    .putExtra("building", call.argument<Boolean>("building") == true)
                     .putExtra("size", call.argument<Int>("size") ?: 18)
                     .putExtra("design", call.argument<String>("design"))
                     .putExtra("sizes", call.argument<List<Int>>("sizes").orEmpty().toIntArray())
