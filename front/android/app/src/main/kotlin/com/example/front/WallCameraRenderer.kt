@@ -57,10 +57,12 @@ internal class WallCameraRenderer(
     private var hosting = false
     private var hostFuture: HostCloudAnchorFuture? = null
     private var hostDeadline = 0L
-    private var queuedAt: Long? = null
     private var saved = false
     private var scanPoints = emptyList<FloatArray>()
-    private var scanOrigin: FloatArray? = null
+    private var scanStarted = 0L
+    private var lastReadyAt: Long? = null
+    private var saveFeedbackUntil = 0L
+    private var saveButton: Pair<Boolean, String>? = null
     private var resolveStarted = false
     private var resolvesRemaining = 0
     private var authorizationFailed = false
@@ -158,7 +160,12 @@ internal class WallCameraRenderer(
                 latestTap.set(null)
                 updateScanPoints(emptyList())
                 quality = null
+                lastReadyAt = null
                 nextQualityCheck = 0L
+                if (draft != null && !buildingMode && !hosting && !saved) {
+                    hostRequested.set(false)
+                    setSaveButton(false, "위치 찾는 중")
+                }
                 if (handleSaveTimeout(SystemClock.elapsedRealtime())) return
                 if (!hosting && !saved) publishStatus(when (camera.trackingFailureReason) {
                     TrackingFailureReason.INSUFFICIENT_LIGHT -> "벽이 어두워요. 불을 켜거나 밝은 쪽을 비추세요"
@@ -212,7 +219,7 @@ internal class WallCameraRenderer(
         }
 
         var initialHit: HitResult? = null
-        latestTap.getAndSet(null)?.takeIf { queuedAt == null }?.let { (x, y) ->
+        latestTap.getAndSet(null)?.let { (x, y) ->
             val inverse = FloatArray(16)
             if (!Matrix.invertM(inverse, 0, viewProjection, 0)) return@let
             val clip = floatArrayOf(2f * x / width - 1f, 1f - 2f * y / height, -1f, 1f)
@@ -224,8 +231,12 @@ internal class WallCameraRenderer(
             placementScan = PlacementScan(origin, direction, now + 4000)
             pending?.detach()
             pending = null
-            updateSaveButton(false, "여기에 붙이기")
+            setSaveButton(false, "위치 찾는 중")
             quality = null
+            lastReadyAt = null
+            saveFeedbackUntil = 0L
+            scanPoints = emptyList()
+            hostRequested.set(false)
             initialHit = hitWall(frame, x, y)
             publishStatus("선택한 위치를 잡는 중이에요. 붙일 곳을 보면서 폰을 조금 옆으로 움직이세요")
         }
@@ -251,65 +262,70 @@ internal class WallCameraRenderer(
                         pending = hit.createAnchor()
                         placementScan = null
                         nextQualityCheck = 0L
-                        updateSaveButton(true, "여기에 붙이기")
-                        publishStatus("자리를 잡았어요. 여기에 붙이기를 한 번 누르세요")
+                        scanStarted = now
                     }
                 }
             }
         }
         val anchor = pending ?: return
-        if (hostRequested.getAndSet(false) && queuedAt == null) {
-            queuedAt = now
-            scanOrigin = frame.camera.pose.translation
-            updateSaveButton(false, "벽 기억 중")
-            nextQualityCheck = 0L
-            publishStatus("포스트잇을 보면서 폰을 옆으로 조금 옮겨요")
-        }
-        val started = queuedAt ?: return
+        val wantsSave = hostRequested.getAndSet(false)
         if (anchor.trackingState != TrackingState.TRACKING) {
-            publishStatus("포스트잇이 있는 쪽을 다시 비춰주세요")
+            lastReadyAt = null
+            quality = null
+            nextQualityCheck = 0L
+            scanPoints = emptyList()
+            setSaveButton(false, "위치 찾는 중")
+            if (now >= saveFeedbackUntil) publishStatus("포스트잇이 있는 쪽을 다시 비춰주세요")
+            return
+        }
+        val point = screenPoint(anchor.pose.translation)
+        if (point == null || point.first !in 0f..width.toFloat() || point.second !in 0f..height.toFloat()) {
+            lastReadyAt = null
+            nextQualityCheck = 0L
+            scanPoints = emptyList()
+            setSaveButton(false, "포스트잇 찾는 중")
+            if (now >= saveFeedbackUntil) publishStatus("포스트잇을 화면 안에 두세요")
             return
         }
         if (now >= nextQualityCheck) {
-            nextQualityCheck = now + 400L
-            quality = active.estimateFeatureMapQualityForHosting(frame.camera.pose)
-            scanPoints = runCatching { collectWallPoints(frame, anchor.pose) }.getOrDefault(emptyList())
-            if (quality == Session.FeatureMapQuality.INSUFFICIENT) {
-                val eye = frame.camera.pose.translation
-                val origin = scanOrigin ?: eye
-                val moved = (eye[0] - origin[0]) * (eye[0] - origin[0]) +
-                    (eye[2] - origin[2]) * (eye[2] - origin[2]) >= 0.0225f
-                publishStatus(if (now - started >= 7000 || moved) {
-                    "벽 가까이에서 포스트잇과 모서리를 함께 비춰주세요"
-                } else {
-                    "포스트잇을 보면서 폰을 옆으로 조금 옮겨요"
-                })
-                return
+            nextQualityCheck = now + 250L
+            val sampled = active.estimateFeatureMapQualityForHosting(frame.camera.pose)
+            if (sampled != quality) Log.d("YogiWallAR", "Wall feature map quality: " + sampled.name)
+            quality = sampled
+            if (sampled == Session.FeatureMapQuality.GOOD || sampled == Session.FeatureMapQuality.SUFFICIENT) {
+                lastReadyAt = now
             }
+            scanPoints = runCatching { collectWallPoints(frame, anchor.pose) }.getOrDefault(emptyList())
         }
-        if (quality != Session.FeatureMapQuality.SUFFICIENT && quality != Session.FeatureMapQuality.GOOD) return
-        if (screenPoint(anchor.pose.translation) == null) {
-            publishStatus("포스트잇이 다시 보이면 자동으로 저장해요")
+        val ready = lastReadyAt?.let { now - it <= 750L } == true
+        if (!ready || !wantsSave) {
+            setSaveButton(ready, if (ready) "여기에 붙이기" else "벽 스캔 중")
+            if (now >= saveFeedbackUntil) publishStatus(when {
+                ready -> "저장할 준비가 됐어요. 여기에 붙이기를 누르세요"
+                now - scanStarted < 3500L -> "자리를 잡았어요. 포스트잇을 보면서 폰을 살짝 옆으로 옮겨요"
+                else -> "벽에 조금 가까이 가서 포스트잇과 문틀이나 모서리를 함께 비춰주세요"
+            })
             return
         }
-        queuedAt = null
+
         scanPoints = emptyList()
         hosting = true
         hostDeadline = now + 20000L
-        updateSaveButton(false, "위치 저장 중")
+        setSaveButton(false, "위치 저장 중")
         publishStatus("벽 위치를 저장하는 중이에요. 잠시만 기다려주세요")
         try {
             hostFuture = active.hostCloudAnchorAsync(anchor, 365) { id, state ->
                 completed.add {
                     hosting = false
                     hostFuture = null
+                    Log.i("YogiWallAR", "Cloud anchor hosting result: " + state.name)
                     when {
                         state == Anchor.CloudAnchorState.SUCCESS && !id.isNullOrEmpty() -> {
                             saved = true
                             onHosted(id)
                         }
                         state == Anchor.CloudAnchorState.ERROR_NOT_AUTHORIZED ->
-                            allowSaveRetry("공유 AR 설정을 확인해주세요")
+                            allowSaveRetry("Google AR 서버가 저장 권한을 거부했어요")
                         state == Anchor.CloudAnchorState.ERROR_HOSTING_SERVICE_UNAVAILABLE ->
                             allowSaveRetry("공유 서버에 연결하지 못했어요. 네트워크를 확인하고 다시 눌러주세요")
                         else -> allowSaveRetry("위치를 저장하지 못했어요. 다시 눌러주세요 (" + state.name + ")")
@@ -318,6 +334,7 @@ internal class WallCameraRenderer(
             }
         } catch (error: Exception) {
             hosting = false
+            Log.w("YogiWallAR", "Could not start cloud anchor hosting: " + error.javaClass.simpleName)
             allowSaveRetry("위치를 저장하지 못했어요. 다시 눌러주세요")
         }
     }
@@ -329,17 +346,20 @@ internal class WallCameraRenderer(
             allowSaveRetry("위치 저장이 지연됐어요. 네트워크를 확인하고 다시 눌러주세요")
             return true
         }
-        val started = queuedAt ?: return false
-        if (now - started < 16000L) return false
-        allowSaveRetry("벽을 충분히 기억하지 못했어요. 문틀이나 모서리를 함께 비추고 다시 눌러주세요")
-        return true
+        return false
     }
 
     private fun allowSaveRetry(message: String) {
-        queuedAt = null
         scanPoints = emptyList()
-        updateSaveButton(true, "다시 시도")
+        saveFeedbackUntil = SystemClock.elapsedRealtime() + 4000L
         publishStatus(message)
+    }
+
+    private fun setSaveButton(enabled: Boolean, label: String) {
+        val state = enabled to label
+        if (saveButton == state) return
+        saveButton = state
+        updateSaveButton(enabled, label)
     }
 
     private fun collectWallPoints(frame: Frame, wall: Pose): List<FloatArray> {
