@@ -60,6 +60,7 @@ internal class WallCameraRenderer(
     private var saved = false
     private var scanPoints = emptyList<FloatArray>()
     private var scanStarted = 0L
+    private var saveRequestedAt: Long? = null
     private var lastReadyAt: Long? = null
     private var saveFeedbackUntil = 0L
     private var saveButton: Pair<Boolean, String>? = null
@@ -163,11 +164,11 @@ internal class WallCameraRenderer(
                 lastReadyAt = null
                 nextQualityCheck = 0L
                 if (draft != null && !buildingMode && !hosting && !saved) {
-                    hostRequested.set(false)
-                    setSaveButton(false, "위치 찾는 중")
+                    if (pending == null) setSaveButton(false, "위치 찾는 중")
+                    else updatePendingSave(SystemClock.elapsedRealtime())
                 }
                 if (handleSaveTimeout(SystemClock.elapsedRealtime())) return
-                if (!hosting && !saved) publishStatus(when (camera.trackingFailureReason) {
+                if (!hosting && !saved && SystemClock.elapsedRealtime() >= saveFeedbackUntil) publishStatus(when (camera.trackingFailureReason) {
                     TrackingFailureReason.INSUFFICIENT_LIGHT -> "벽이 어두워요. 불을 켜거나 밝은 쪽을 비추세요"
                     TrackingFailureReason.EXCESSIVE_MOTION -> "폰을 너무 빨리 움직이고 있어요. 천천히 옆으로 움직이세요"
                     TrackingFailureReason.INSUFFICIENT_FEATURES -> "벽의 모서리, 무늬, 액자처럼 특징이 있는 곳을 비추세요"
@@ -219,7 +220,7 @@ internal class WallCameraRenderer(
         }
 
         var initialHit: HitResult? = null
-        latestTap.getAndSet(null)?.let { (x, y) ->
+        latestTap.getAndSet(null)?.takeIf { saveRequestedAt == null }?.let { (x, y) ->
             val inverse = FloatArray(16)
             if (!Matrix.invertM(inverse, 0, viewProjection, 0)) return@let
             val clip = floatArrayOf(2f * x / width - 1f, 1f - 2f * y / height, -1f, 1f)
@@ -268,13 +269,12 @@ internal class WallCameraRenderer(
             }
         }
         val anchor = pending ?: return
-        val wantsSave = hostRequested.getAndSet(false)
+        val wantsSave = updatePendingSave(now)
         if (anchor.trackingState != TrackingState.TRACKING) {
             lastReadyAt = null
             quality = null
             nextQualityCheck = 0L
             scanPoints = emptyList()
-            setSaveButton(false, "위치 찾는 중")
             if (now >= saveFeedbackUntil) publishStatus("포스트잇이 있는 쪽을 다시 비춰주세요")
             return
         }
@@ -283,7 +283,6 @@ internal class WallCameraRenderer(
             lastReadyAt = null
             nextQualityCheck = 0L
             scanPoints = emptyList()
-            setSaveButton(false, "포스트잇 찾는 중")
             if (now >= saveFeedbackUntil) publishStatus("포스트잇을 화면 안에 두세요")
             return
         }
@@ -299,16 +298,17 @@ internal class WallCameraRenderer(
         }
         val ready = lastReadyAt?.let { now - it <= 750L } == true
         if (!ready || !wantsSave) {
-            setSaveButton(ready, if (ready) "여기에 붙이기" else "벽 스캔 중")
             if (now >= saveFeedbackUntil) publishStatus(when {
-                ready -> "저장할 준비가 됐어요. 여기에 붙이기를 누르세요"
+                wantsSave -> "저장하는 중이에요. 포스트잇과 벽 모서리가 같이 보이게 살짝 움직여요"
+                ready -> "여기에 붙이기를 누르면 저장돼요"
                 now - scanStarted < 3500L -> "자리를 잡았어요. 포스트잇을 보면서 폰을 살짝 옆으로 옮겨요"
-                else -> "벽에 조금 가까이 가서 포스트잇과 문틀이나 모서리를 함께 비춰주세요"
+                else -> "여기에 붙이기를 누르고 포스트잇과 벽 모서리를 함께 비춰주세요"
             })
             return
         }
 
         scanPoints = emptyList()
+        saveRequestedAt = null
         hosting = true
         hostDeadline = now + 20000L
         setSaveButton(false, "위치 저장 중")
@@ -339,6 +339,25 @@ internal class WallCameraRenderer(
         }
     }
 
+    private fun updatePendingSave(now: Long): Boolean {
+        if (hostRequested.getAndSet(false) && saveRequestedAt == null && pending != null) {
+            saveRequestedAt = now
+            saveFeedbackUntil = 0L
+        }
+        val started = saveRequestedAt
+        if (started == null) {
+            setSaveButton(true, if (now < saveFeedbackUntil) "다시 시도" else "여기에 붙이기")
+            return false
+        }
+        if (now - started >= 7000L) {
+            allowSaveRetry("벽 스캔이 부족해요. 문틀이 보이게 위치를 바꾸고 다시 눌러주세요")
+            setSaveButton(true, "다시 시도")
+            return false
+        }
+        setSaveButton(false, "벽 스캔 중")
+        return true
+    }
+
     private fun handleSaveTimeout(now: Long): Boolean {
         if (hosting && now >= hostDeadline && hostFuture?.cancel() == true) {
             hostFuture = null
@@ -350,6 +369,7 @@ internal class WallCameraRenderer(
     }
 
     private fun allowSaveRetry(message: String) {
+        saveRequestedAt = null
         scanPoints = emptyList()
         saveFeedbackUntil = SystemClock.elapsedRealtime() + 4000L
         publishStatus(message)
