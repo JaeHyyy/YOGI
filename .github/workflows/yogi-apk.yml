@@ -33,8 +33,10 @@ jobs:
         run: |
           test -n "$KEYSTORE" || { echo "::error::Missing Note10 signing key"; exit 1; }
           umask 077
-          mkdir -p ~/.android
-          printf '%s' "$KEYSTORE" | tr -d '\r\n' | base64 --decode > ~/.android/debug.keystore
+          printf '%s' "$KEYSTORE" | tr -d '\r\n' | base64 --decode > "$RUNNER_TEMP/note10.keystore"
+          digest=$(keytool -exportcert -keystore "$RUNNER_TEMP/note10.keystore" -alias androiddebugkey -storepass android | sha256sum | cut -d' ' -f1)
+          echo "Registered certificate: $digest"
+          [[ "$digest" == "fc41b711b32c1e3f83846c6b9b7b2fde74b3df7d719a11dbe6eabd5694ca5772" ]] || { echo "::error::Registered certificate mismatch"; exit 1; }
       - name: Build test APK
         env:
           URL: ${{ vars.SUPABASE_URL || secrets.SUPABASE_URL || 'https://zuuhgjwnvcccdywppnbd.supabase.co' }}
@@ -51,6 +53,8 @@ jobs:
         run: |
           tools=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
           apk="YOGI-$GITHUB_RUN_NUMBER.apk"
+          "$tools/apksigner" sign --ks "$RUNNER_TEMP/note10.keystore" --ks-key-alias androiddebugkey --ks-pass pass:android --key-pass pass:android --out "$RUNNER_TEMP/signed.apk" "$apk"
+          mv "$RUNNER_TEMP/signed.apk" "$apk"
           "$tools/aapt" dump badging "$apk" | grep '^package:'
           "$tools/apksigner" verify --print-certs "$apk" | tee "$RUNNER_TEMP/certs"
           fingerprint=$(awk '/certificate SHA-256 digest:/ {print $NF; exit}' "$RUNNER_TEMP/certs")
@@ -59,7 +63,7 @@ jobs:
           mv "$apk" "YOGI-Note10-$GITHUB_RUN_NUMBER.apk"
       - name: Remove signing key
         if: always()
-        run: rm -f ~/.android/debug.keystore
+        run: rm -f "$RUNNER_TEMP/note10.keystore"
       - uses: actions/upload-artifact@v4
         with:
           name: YOGI-Note10-${{ github.run_number }}
