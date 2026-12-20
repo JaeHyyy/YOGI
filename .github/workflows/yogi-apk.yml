@@ -27,16 +27,14 @@ jobs:
           channel: stable
           cache: true
       - run: flutter pub get
-      - name: Restore optional test signing key
+      - name: Restore Note10 test signing key
         env:
           KEYSTORE: ${{ secrets.YOGI_DEBUG_KEYSTORE_BASE64 }}
         run: |
-          if [[ -n "$KEYSTORE" ]]; then
-            mkdir -p ~/.android
-            printf '%s' "$KEYSTORE" | base64 --decode > ~/.android/debug.keystore
-          else
-            echo "::warning::Temporary signing key. Reinstall may be required."
-          fi
+          test -n "$KEYSTORE" || { echo "::error::Missing Note10 signing key"; exit 1; }
+          umask 077
+          mkdir -p ~/.android
+          printf '%s' "$KEYSTORE" | tr -d '\r\n' | base64 --decode > ~/.android/debug.keystore
       - name: Build test APK
         env:
           URL: ${{ vars.SUPABASE_URL || secrets.SUPABASE_URL || 'https://zuuhgjwnvcccdywppnbd.supabase.co' }}
@@ -57,16 +55,14 @@ jobs:
           "$tools/apksigner" verify --print-certs "$apk" | tee "$RUNNER_TEMP/certs"
           fingerprint=$(awk '/certificate SHA-256 digest:/ {print $NF; exit}' "$RUNNER_TEMP/certs")
           test -n "$fingerprint"
-          if [[ "$EXPECTED" == "${fingerprint,,}" ]]; then
-            echo "PACKAGE=YOGI-Note10-$GITHUB_RUN_NUMBER" >> "$GITHUB_ENV"
-          else
-            echo "::warning::Different certificate. Re-sign on original PC before installing."
-            mv "$apk" "YOGI-resign-$GITHUB_RUN_NUMBER.apk"
-            echo "PACKAGE=YOGI-resign-$GITHUB_RUN_NUMBER" >> "$GITHUB_ENV"
-          fi
+          [[ "$EXPECTED" == "${fingerprint,,}" ]] || { echo "::error::Note10 signature mismatch"; exit 1; }
+          mv "$apk" "YOGI-Note10-$GITHUB_RUN_NUMBER.apk"
+      - name: Remove signing key
+        if: always()
+        run: rm -f ~/.android/debug.keystore
       - uses: actions/upload-artifact@v4
         with:
-          name: ${{ env.PACKAGE }}
+          name: YOGI-Note10-${{ github.run_number }}
           path: front/YOGI-*.apk
           if-no-files-found: error
           retention-days: 14
