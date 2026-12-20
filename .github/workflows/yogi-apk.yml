@@ -49,23 +49,24 @@ jobs:
           cp build/app/outputs/flutter-apk/app-release.apk "YOGI-$GITHUB_RUN_NUMBER.apk"
       - name: Verify APK and report signing certificate
         env:
-          EXPECTED: ${{ vars.YOGI_NOTE10_CERT_SHA256 }}
+          EXPECTED: fc41b711b32c1e3f83846c6b9b7b2fde74b3df7d719a11dbe6eabd5694ca5772
         run: |
           tools=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
           apk="YOGI-$GITHUB_RUN_NUMBER.apk"
           "$tools/aapt" dump badging "$apk" | grep '^package:'
           "$tools/apksigner" verify --print-certs "$apk" | tee "$RUNNER_TEMP/certs"
-          fingerprint=$(awk '/Signer #1 certificate SHA-256 digest:/ {print $NF}' "$RUNNER_TEMP/certs")
+          fingerprint=$(awk '/certificate SHA-256 digest:/ {print $NF; exit}' "$RUNNER_TEMP/certs")
           test -n "$fingerprint"
-          if [[ -n "$EXPECTED" ]]; then
-            expected=${EXPECTED//:/}
-            [[ "${expected,,}" == "${fingerprint,,}" ]] || { echo "::error::Note10 certificate mismatch"; exit 1; }
+          if [[ "$EXPECTED" == "${fingerprint,,}" ]]; then
+            echo "PACKAGE=YOGI-Note10-$GITHUB_RUN_NUMBER" >> "$GITHUB_ENV"
           else
-            echo "::warning::Note10 signing certificate unknown"
+            echo "::warning::Different certificate. Re-sign on original PC before installing."
+            mv "$apk" "YOGI-resign-$GITHUB_RUN_NUMBER.apk"
+            echo "PACKAGE=YOGI-resign-$GITHUB_RUN_NUMBER" >> "$GITHUB_ENV"
           fi
       - uses: actions/upload-artifact@v4
         with:
-          name: YOGI-${{ github.run_number }}
+          name: ${{ env.PACKAGE }}
           path: front/YOGI-*.apk
           if-no-files-found: error
           retention-days: 14
