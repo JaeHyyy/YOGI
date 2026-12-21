@@ -26,11 +26,11 @@ class _StickMemoPageState extends State<StickMemoPage> {
   bool _building = false;
   String _design = 'yellow';
   static const _designs = {
-    'yellow': ('노랑', Color(0xFFFFF59D)),
-    'mint': ('민트', Color(0xFFCCF3DB)),
-    'pink': ('분홍', Color(0xFFFFDDE8)),
-    'blue': ('하늘', Color(0xFFD6EBFF)),
-    'paper': ('종이', Color(0xFFFFF8EB)),
+    'yellow': ('노랑', Color(0xFFFFE88E)),
+    'mint': ('민트 잎', Color(0xFFCCF3DB)),
+    'pink': ('메롱', Color(0xFFFFB4CB)),
+    'blue': ('하늘 티켓', Color(0xFFD6EBFF)),
+    'paper': ('줄노트', Color(0xFFFFF8EB)),
   };
 
   @override
@@ -252,10 +252,33 @@ class _StickMemoPageState extends State<StickMemoPage> {
             Transform.rotate(
               angle: -0.02,
               child: Container(
-                padding: const EdgeInsets.fromLTRB(18, 20, 18, 18),
+                padding: EdgeInsets.fromLTRB(
+                  20,
+                  18,
+                  20,
+                  _design == 'pink' ? 38 : 22,
+                ),
                 decoration: BoxDecoration(
                   color: _designs[_design]!.$2,
-                  borderRadius: BorderRadius.circular(4),
+                  borderRadius: switch (_design) {
+                    'pink' => const BorderRadius.vertical(
+                      top: Radius.circular(24),
+                      bottom: Radius.circular(76),
+                    ),
+                    'mint' => const BorderRadius.only(
+                      topLeft: Radius.circular(56),
+                      topRight: Radius.circular(18),
+                      bottomLeft: Radius.circular(24),
+                      bottomRight: Radius.circular(65),
+                    ),
+                    'blue' => BorderRadius.circular(14),
+                    'paper' => const BorderRadius.only(
+                      topLeft: Radius.circular(4),
+                      topRight: Radius.circular(4),
+                      bottomRight: Radius.circular(22),
+                    ),
+                    _ => BorderRadius.circular(22),
+                  },
                   boxShadow: const [
                     BoxShadow(
                       color: Color(0x66000000),
@@ -267,12 +290,23 @@ class _StickMemoPageState extends State<StickMemoPage> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    const Align(
+                    Align(
                       alignment: Alignment.topCenter,
                       child: Icon(
-                        Icons.push_pin,
-                        color: Color(0xFFC62828),
-                        size: 28,
+                        switch (_design) {
+                          'pink' => Icons.pets_rounded,
+                          'mint' => Icons.eco_rounded,
+                          'blue' => Icons.confirmation_number_outlined,
+                          'paper' => Icons.notes_rounded,
+                          _ => Icons.push_pin_rounded,
+                        },
+                        color: switch (_design) {
+                          'mint' => const Color(0xFF2A7259),
+                          'blue' => const Color(0xFF315E96),
+                          'paper' => const Color(0xFF85654E),
+                          _ => const Color(0xFFA03756),
+                        },
+                        size: 27,
                       ),
                     ),
                     const SizedBox(height: 8),

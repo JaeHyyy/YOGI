@@ -187,7 +187,7 @@ internal class WallCameraRenderer(
                 updateBuildingPlacement(active, frame)
             } else updatePlacement(active, frame)
             val eye = camera.pose.translation
-            val visible = resolved.mapNotNull { (anchor, memo) -> project(anchor, memo.preview, eye, memo) }.toMutableList()
+            val visible = resolved.mapNotNull { (anchor, memo) -> project(anchor, memo.photoPreview ?: memo.preview, eye, memo) }.toMutableList()
             pending?.let { anchor -> draft?.let { project(anchor, it, eye) } }?.let(visible::add)
             updateOverlay(visible.sortedByDescending { it.distance })
             updateScanPoints(scanPoints.mapNotNull(::screenPoint))

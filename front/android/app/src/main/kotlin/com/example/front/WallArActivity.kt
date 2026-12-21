@@ -15,6 +15,9 @@ import android.graphics.Color
 import android.media.ExifInterface
 import android.graphics.Matrix
 import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RectF
+import android.graphics.Typeface
 import android.net.Uri
 import android.opengl.GLSurfaceView
 import android.os.Build
@@ -38,9 +41,13 @@ import com.google.ar.core.Session
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.net.URI
+import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.net.ssl.HttpsURLConnection
 
 class WallArActivity : Activity() {
+    private val thumbnails = Executors.newFixedThreadPool(2)
     private var buildingMode = false
     private var needsGeospatial = false
     private var locationRequested = false
@@ -75,9 +82,9 @@ class WallArActivity : Activity() {
             rotation = { windowManager.defaultDisplay.rotation },
             memos = ids.zip(texts).mapIndexed { index, (id, text) ->
                 val photo = photos.getOrNull(index)?.takeIf(String::isNotBlank)
-                id to WallMemo(text, photo,
-                    memoBitmap(text, photo != null, designs.getOrNull(index) ?: "yellow"),
-                    sizes.getOrNull(index) ?: 18)
+                val design = designs.getOrNull(index) ?: "yellow"
+                id to WallMemo(text, photo, memoBitmap(text, photo != null, design),
+                    sizes.getOrNull(index) ?: 18, design)
             },
             draft = if (placement) memoBitmap(
                 intent.getStringExtra("preview").orEmpty(),
@@ -86,7 +93,16 @@ class WallArActivity : Activity() {
             buildingMode = buildingMode,
             draftSizeCm = intent.getIntExtra("size", 18),
             mineOnly = mineOnly,
-            updateOverlay = overlay::show,
+            updateOverlay = { notes ->
+                overlay.show(notes)
+                notes.forEach { note ->
+                    val c = note.corners
+                    if ((0..3).any { c[it * 2] in 0f..overlay.width.toFloat() &&
+                            c[it * 2 + 1] in 0f..overlay.height.toFloat() }) {
+                        note.memo?.let(::loadThumbnail)
+                    }
+                }
+            },
             updateTarget = overlay::showTarget,
             updateSaveButton = { enabled, label -> runOnUiThread {
                 saveAction?.isEnabled = enabled
@@ -281,6 +297,7 @@ class WallArActivity : Activity() {
     }
 
     override fun onDestroy() {
+        thumbnails.shutdownNow()
         renderer.session = null
         session?.close()
         session = null
@@ -295,53 +312,88 @@ class WallArActivity : Activity() {
         }
     }
 
+    private fun loadThumbnail(memo: WallMemo) {
+        val photo = memo.photoUrl ?: return
+        if (!memo.thumbnailRequested.compareAndSet(false, true)) return
+        try {
+            thumbnails.execute {
+                val bitmap = runCatching { loadMemoPhoto(photo, 480) }.getOrNull() ?: return@execute
+                memo.photoPreview = memoBitmap(memo.text, true, memo.design, bitmap)
+            }
+        } catch (_: RejectedExecutionException) {
+            // The camera screen has closed.
+        }
+    }
+
     private fun openMemo(memo: WallMemo) {
         val dialog = Dialog(this)
-        val ink = Color.rgb(36, 36, 31)
+        val ink = Color.rgb(46, 32, 36)
         val body = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(24), dp(18), dp(24), dp(28))
+            setPadding(dp(24), dp(20), dp(24), dp(24))
             background = GradientDrawable().apply {
-                setColor(Color.rgb(255, 250, 230))
-                cornerRadii = floatArrayOf(dp(28).toFloat(), dp(28).toFloat(), dp(28).toFloat(), dp(28).toFloat(), 0f, 0f, 0f, 0f)
+                setColor(memoColor(memo.design))
+                cornerRadius = dp(22).toFloat()
             }
-            addView(TextView(context).apply {
-                text = "붙여둔 메모"
-                setTextColor(ink)
-                setTypeface(typeface, android.graphics.Typeface.BOLD)
-                textSize = 14f
-                setPadding(0, 0, 0, dp(18))
-            })
             addView(TextView(context).apply {
                 text = memo.text
                 textSize = 22f
                 setTextColor(ink)
-                setLineSpacing(dp(4).toFloat(), 1f)
+                setLineSpacing(dp(5).toFloat(), 1f)
             })
         }
         val scroll = ScrollView(this).apply {
+            setPadding(dp(20), 0, dp(20), dp(22))
+            clipToPadding = false
             addView(body)
-            isFillViewport = true
         }
         val sheet = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = GradientDrawable().apply {
-                setColor(Color.rgb(255, 250, 230))
-                cornerRadii = floatArrayOf(dp(28).toFloat(), dp(28).toFloat(), dp(28).toFloat(), dp(28).toFloat(), 0f, 0f, 0f, 0f)
+                setColor(Color.rgb(255, 251, 247))
+                cornerRadii = floatArrayOf(dp(30).toFloat(), dp(30).toFloat(), dp(30).toFloat(), dp(30).toFloat(), 0f, 0f, 0f, 0f)
             }
-            addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
-            addView(action("닫기") { dialog.dismiss() }.apply {
-                setTextColor(ink)
-            }, LinearLayout.LayoutParams(-1, dp(52)).apply {
-                setMargins(dp(18), 0, dp(18), dp(12))
+            val grip = View(context).apply {
+                background = GradientDrawable().apply {
+                    setColor(Color.rgb(214, 202, 198))
+                    cornerRadius = dp(4).toFloat()
+                }
+            }
+            addView(grip, LinearLayout.LayoutParams(dp(36), dp(4)).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+                topMargin = dp(12)
             })
+            addView(LinearLayout(context).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(24), dp(4), dp(18), dp(4))
+                addView(TextView(context).apply {
+                    text = "붙여둔 메모"
+                    textSize = 18f
+                    setTextColor(ink)
+                    setTypeface(typeface, Typeface.BOLD)
+                }, LinearLayout.LayoutParams(0, -2, 1f))
+                addView(TextView(context).apply {
+                    text = "×"
+                    textSize = 26f
+                    setTextColor(ink)
+                    gravity = Gravity.CENTER
+                    contentDescription = "닫기"
+                    isFocusable = true
+                    background = GradientDrawable().apply {
+                        setColor(Color.rgb(240, 232, 227))
+                        shape = GradientDrawable.OVAL
+                    }
+                    setOnClickListener { dialog.dismiss() }
+                }, LinearLayout.LayoutParams(dp(46), dp(46)))
+            })
+            addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
         }
         dialog.setContentView(sheet)
         dialog.show()
         dialog.window?.apply {
             setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
             setGravity(Gravity.BOTTOM)
-            setLayout(-1, (resources.displayMetrics.heightPixels * 0.62f).toInt())
+            setLayout(-1, (resources.displayMetrics.heightPixels * 0.68f).toInt())
         }
         val photo = memo.photoUrl ?: return
         val feedback = TextView(this).apply {
@@ -362,9 +414,13 @@ class WallArActivity : Activity() {
                         contentDescription = "첨부 사진"
                         adjustViewBounds = true
                         scaleType = ImageView.ScaleType.FIT_CENTER
-                        setPadding(0, dp(12), 0, 0)
+                        background = GradientDrawable().apply {
+                            setColor(Color.WHITE)
+                            cornerRadius = dp(14).toFloat()
+                        }
+                        clipToOutline = true
                         setImageBitmap(bitmap)
-                    }, LinearLayout.LayoutParams(-1, -2))
+                    }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(16) })
                 }
             }
         }, "yogi-memo-photo").start()
@@ -383,7 +439,16 @@ class WallArActivity : Activity() {
     }
 }
 
-internal data class WallMemo(val text: String, val photoUrl: String?, val preview: Bitmap, val sizeCm: Int)
+internal class WallMemo(
+    val text: String,
+    val photoUrl: String?,
+    val preview: Bitmap,
+    val sizeCm: Int,
+    val design: String,
+) {
+    val thumbnailRequested = AtomicBoolean(false)
+    @Volatile var photoPreview: Bitmap? = null
+}
 internal data class ProjectedMemo(
     val bitmap: Bitmap,
     val corners: FloatArray,
@@ -487,38 +552,133 @@ private class MemoOverlay(activity: Activity, private val placement: Boolean) : 
 
 private const val MEMO_PIXELS = 384
 
-private fun memoBitmap(text: String, hasPhoto: Boolean = false, design: String = "yellow"): Bitmap {
+private fun memoColor(design: String): Int = when (design) {
+    "mint" -> Color.rgb(193, 237, 215)
+    "pink" -> Color.rgb(255, 180, 203)
+    "blue" -> Color.rgb(203, 225, 255)
+    "paper" -> Color.rgb(255, 246, 229)
+    else -> Color.rgb(255, 232, 142)
+}
+
+private fun memoBitmap(text: String, hasPhoto: Boolean = false, design: String = "yellow", photo: Bitmap? = null): Bitmap {
     val bitmap = Bitmap.createBitmap(MEMO_PIXELS, MEMO_PIXELS, Bitmap.Config.ARGB_8888)
     val canvas = Canvas(bitmap)
-    canvas.drawColor(when (design) {
-        "mint" -> Color.rgb(204, 243, 219)
-        "pink" -> Color.rgb(255, 221, 232)
-        "blue" -> Color.rgb(214, 235, 255)
-        "paper" -> Color.rgb(255, 248, 235)
-        else -> Color.rgb(255, 245, 157)
-    })
-    if (design == "paper") {
-        val line = Paint().apply { color = Color.argb(36, 81, 59, 42); strokeWidth = 2f }
-        for (y in 65 until MEMO_PIXELS step 42) {
-            canvas.drawLine(20f, y.toFloat(), (MEMO_PIXELS - 20).toFloat(), y.toFloat(), line)
+    val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    paint.color = memoColor(design)
+    if (design == "pink") {
+        val tongue = Path().apply {
+            moveTo(16f, 52f)
+            quadTo(16f, 12f, 56f, 12f)
+            lineTo(328f, 12f)
+            quadTo(368f, 12f, 368f, 52f)
+            lineTo(368f, 228f)
+            cubicTo(368f, 315f, 306f, 376f, 192f, 376f)
+            cubicTo(78f, 376f, 16f, 315f, 16f, 228f)
+            close()
+        }
+        canvas.drawPath(tongue, paint)
+        paint.color = Color.rgb(224, 104, 146)
+        paint.strokeWidth = 8f
+        paint.strokeCap = Paint.Cap.ROUND
+        canvas.drawLine(192f, 329f, 192f, 351f, paint)
+    } else {
+        when (design) {
+            "mint" -> {
+                val leaf = Path().apply {
+                    moveTo(102f, 14f)
+                    lineTo(334f, 14f)
+                    quadTo(372f, 14f, 372f, 52f)
+                    lineTo(372f, 240f)
+                    cubicTo(372f, 327f, 323f, 372f, 239f, 372f)
+                    lineTo(91f, 372f)
+                    quadTo(12f, 372f, 12f, 294f)
+                    lineTo(12f, 119f)
+                    quadTo(12f, 14f, 102f, 14f)
+                    close()
+                }
+                canvas.drawPath(leaf, paint)
+                paint.color = Color.rgb(100, 172, 142)
+                paint.strokeWidth = 4f
+                paint.strokeCap = Paint.Cap.ROUND
+                canvas.drawLine(62f, 353f, 125f, 353f, paint)
+                canvas.drawLine(94f, 353f, 112f, 343f, paint)
+            }
+            "blue" -> {
+                val ticket = Path().apply {
+                    fillType = Path.FillType.EVEN_ODD
+                    addRoundRect(RectF(12f, 14f, 372f, 370f), 22f, 22f, Path.Direction.CW)
+                    addCircle(12f, 192f, 24f, Path.Direction.CW)
+                    addCircle(372f, 192f, 24f, Path.Direction.CW)
+                }
+                canvas.drawPath(ticket, paint)
+                paint.color = Color.rgb(112, 155, 209)
+                paint.strokeWidth = 3f
+                for (x in 45..327 step 17) canvas.drawLine(x.toFloat(), 357f, x + 8f, 357f, paint)
+            }
+            "paper" -> {
+                val page = Path().apply {
+                    moveTo(14f, 14f)
+                    lineTo(369f, 14f)
+                    lineTo(369f, 315f)
+                    lineTo(314f, 370f)
+                    lineTo(14f, 370f)
+                    close()
+                }
+                canvas.drawPath(page, paint)
+                paint.color = Color.rgb(232, 216, 195)
+                val fold = Path().apply {
+                    moveTo(314f, 370f)
+                    lineTo(314f, 315f)
+                    lineTo(369f, 315f)
+                    close()
+                }
+                canvas.drawPath(fold, paint)
+                if (!hasPhoto) {
+                    paint.color = Color.argb(38, 103, 78, 65)
+                    paint.strokeWidth = 2f
+                    for (y in 76 until 342 step 42) canvas.drawLine(35f, y.toFloat(), 348f, y.toFloat(), paint)
+                }
+            }
+            else -> canvas.drawRoundRect(8f, 8f, 376f, 376f, 28f, 28f, paint)
         }
     }
-    val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.rgb(45, 39, 19)
-        textSize = 36f
+
+    val ink = Color.rgb(54, 37, 38)
+    val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = ink
+        textSize = if (hasPhoto) 28f else 35f
+        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
     }
-    val layout = StaticLayout.Builder.obtain(text, 0, text.length, paint, MEMO_PIXELS - 56)
-        .setAlignment(Layout.Alignment.ALIGN_NORMAL)
-        .setMaxLines(if (hasPhoto) 5 else 7)
+    val layout = StaticLayout.Builder.obtain(text, 0, text.length, textPaint, 308)
+        .setMaxLines(if (hasPhoto) 2 else if (design == "pink") 5 else 7)
         .setEllipsize(android.text.TextUtils.TruncateAt.END)
         .build()
-    canvas.translate(28f, 30f)
+    canvas.save()
+    canvas.translate(38f, 32f)
     layout.draw(canvas)
-    if (hasPhoto) canvas.drawText("사진 있음", 0f, 310f, paint)
+    canvas.restore()
+
+    if (hasPhoto) {
+        val frame = RectF(38f, 114f, 346f, when (design) { "pink" -> 293f; "paper" -> 311f; else -> 342f })
+        paint.color = Color.argb(155, 255, 255, 255)
+        canvas.drawRoundRect(frame, 14f, 14f, paint)
+        if (photo != null) {
+            val scale = minOf((frame.width() - 12f) / photo.width, (frame.height() - 12f) / photo.height)
+            val w = photo.width * scale / 2f
+            val h = photo.height * scale / 2f
+            val image = RectF(frame.centerX() - w, frame.centerY() - h, frame.centerX() + w, frame.centerY() + h)
+            canvas.drawBitmap(photo, null, image, paint.apply { alpha = 255 })
+        } else {
+            paint.color = ink
+            paint.textSize = 26f
+            paint.textAlign = Paint.Align.CENTER
+            canvas.drawText("사진 첨부", frame.centerX(), frame.centerY() + 9f, paint)
+        }
+    }
     return bitmap
 }
 
-private fun loadMemoPhoto(address: String): Bitmap? {
+private fun loadMemoPhoto(address: String, maxDimension: Int = 1600): Bitmap? {
     val url = URI(address)
     if (url.scheme != "https") return null
     val connection = url.toURL().openConnection() as HttpsURLConnection
@@ -543,7 +703,7 @@ private fun loadMemoPhoto(address: String): Bitmap? {
         val maxSize = maxOf(bounds.outWidth, bounds.outHeight)
         if (maxSize <= 0) return null
         val options = BitmapFactory.Options().apply {
-            while (maxSize / inSampleSize.coerceAtLeast(1) > 1600) {
+            while (maxSize / inSampleSize.coerceAtLeast(1) > maxDimension) {
                 inSampleSize = inSampleSize.coerceAtLeast(1) * 2
             }
         }

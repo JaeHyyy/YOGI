@@ -43,7 +43,7 @@ jobs:
           KEY: ${{ vars.SUPABASE_PUBLISHABLE_KEY || secrets.SUPABASE_PUBLISHABLE_KEY || 'sb_publishable_dC2Lddh9Es-bqAYBJXe_Ww_kDYhM1Sp' }}
         run: |
           curl -fsS --max-time 30 --retry 2 -o /dev/null -H "apikey: $KEY" "$URL/auth/v1/settings"
-          flutter build apk --release --build-number="$GITHUB_RUN_NUMBER" \
+          flutter build apk --release --build-number="$((GITHUB_RUN_NUMBER + 2))" \
             --dart-define="SUPABASE_URL=$URL" \
             --dart-define="SUPABASE_PUBLISHABLE_KEY=$KEY"
           cp build/app/outputs/flutter-apk/app-release.apk "YOGI-$GITHUB_RUN_NUMBER.apk"
