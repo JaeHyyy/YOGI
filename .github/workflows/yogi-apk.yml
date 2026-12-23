@@ -43,10 +43,11 @@ jobs:
           KEY: ${{ vars.SUPABASE_PUBLISHABLE_KEY || secrets.SUPABASE_PUBLISHABLE_KEY || 'sb_publishable_dC2Lddh9Es-bqAYBJXe_Ww_kDYhM1Sp' }}
         run: |
           curl -fsS --max-time 30 --retry 2 -o /dev/null -H "apikey: $KEY" "$URL/auth/v1/settings"
-          flutter build apk --release --build-number="$((GITHUB_RUN_NUMBER + 2))" \
+          # Match the unminified builds used for on-device ARCore testing.
+          flutter build apk --debug --target-platform android-arm64 --build-number="$((GITHUB_RUN_NUMBER + 2))" \
             --dart-define="SUPABASE_URL=$URL" \
             --dart-define="SUPABASE_PUBLISHABLE_KEY=$KEY"
-          cp build/app/outputs/flutter-apk/app-release.apk "YOGI-$GITHUB_RUN_NUMBER.apk"
+          cp build/app/outputs/flutter-apk/app-debug.apk "YOGI-$GITHUB_RUN_NUMBER.apk"
       - name: Verify APK and report signing certificate
         env:
           EXPECTED: fc41b711b32c1e3f83846c6b9b7b2fde74b3df7d719a11dbe6eabd5694ca5772
