@@ -481,8 +481,17 @@ private class MemoOverlay(activity: Activity, private val placement: Boolean) : 
     @Volatile private var notes = emptyList<ProjectedMemo>()
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val matrix = Matrix()
-    private val size = MEMO_PIXELS.toFloat()
-    private val source = floatArrayOf(0f, 0f, size, 0f, size, size, 0f, size)
+    private val source = FloatArray(8)
+
+    private fun mapNote(note: ProjectedMemo): Boolean {
+        val w = note.bitmap.width.toFloat()
+        val h = note.bitmap.height.toFloat()
+        source[2] = w
+        source[4] = w
+        source[5] = h
+        source[7] = h
+        return matrix.setPolyToPoly(source, 0, note.corners, 0, 4)
+    }
 
     fun show(value: List<ProjectedMemo>) {
         notes = value
@@ -496,11 +505,11 @@ private class MemoOverlay(activity: Activity, private val placement: Boolean) : 
         var nearestDistance = Float.POSITIVE_INFINITY
         for (projected in notes.asReversed()) {
             val memo = projected.memo ?: continue
-            if (!matrix.setPolyToPoly(source, 0, projected.corners, 0, 4) || !matrix.invert(inverse)) continue
+            if (!mapNote(projected) || !matrix.invert(inverse)) continue
             point[0] = x
             point[1] = y
             inverse.mapPoints(point)
-            if (point[0] in 0f..size && point[1] in 0f..size) return memo
+            if (point[0] in 0f..projected.bitmap.width.toFloat() && point[1] in 0f..projected.bitmap.height.toFloat()) return memo
             val (cx, cy) = centerOf(projected)
             val radius = 24f * density
             if (cx !in 0f..width.toFloat() || cy !in 0f..height.toFloat()) continue
@@ -530,15 +539,15 @@ private class MemoOverlay(activity: Activity, private val placement: Boolean) : 
                 canvas.drawCircle(x, y, 3f * density, pinCenter)
                 continue
             }
-            if (matrix.setPolyToPoly(source, 0, note.corners, 0, 4)) {
+            if (mapNote(note)) {
                 canvas.drawBitmap(note.bitmap, matrix, paint)
             }
         }
     }
 
     private fun centerOf(note: ProjectedMemo): Pair<Float, Float> {
-        val center = floatArrayOf(size / 2f, size / 2f)
-        if (matrix.setPolyToPoly(source, 0, note.corners, 0, 4)) matrix.mapPoints(center)
+        val center = floatArrayOf(note.bitmap.width / 2f, note.bitmap.height / 2f)
+        if (mapNote(note)) matrix.mapPoints(center)
         return center[0] to center[1]
     }
 
@@ -546,13 +555,15 @@ private class MemoOverlay(activity: Activity, private val placement: Boolean) : 
         val c = note.corners
         val w = (0..3).maxOf { c[it * 2] } - (0..3).minOf { c[it * 2] }
         val h = (0..3).maxOf { c[it * 2 + 1] } - (0..3).minOf { c[it * 2 + 1] }
-        return minOf(w, h) < 36f * density
+        return if (note.memo?.design == "strip") w < 13f * density || h < 35f * density else minOf(w, h) < 36f * density
     }
 }
 
 private const val MEMO_PIXELS = 384
 
 private fun memoColor(design: String): Int = when (design) {
+    "glass" -> Color.rgb(223, 239, 247)
+    "strip" -> Color.rgb(249, 244, 239)
     "mint" -> Color.rgb(193, 237, 215)
     "pink" -> Color.rgb(255, 180, 203)
     "blue" -> Color.rgb(203, 225, 255)
@@ -561,6 +572,23 @@ private fun memoColor(design: String): Int = when (design) {
 }
 
 private fun memoBitmap(text: String, hasPhoto: Boolean = false, design: String = "yellow", photo: Bitmap? = null): Bitmap {
+    if (design == "strip") {
+        val strip = Bitmap.createBitmap(128, 384, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(strip)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        if (photo != null) {
+            canvas.drawBitmap(photo, null, RectF(0f, 0f, 128f, 384f), paint)
+        } else {
+            paint.color = memoColor(design)
+            canvas.drawRoundRect(1f, 1f, 127f, 383f, 6f, 6f, paint)
+            paint.color = Color.rgb(230, 219, 211)
+            repeat(4) { index ->
+                val y = 12f + index * 89f
+                canvas.drawRoundRect(9f, y, 119f, y + 81f, 3f, 3f, paint)
+            }
+        }
+        return strip
+    }
     val bitmap = Bitmap.createBitmap(MEMO_PIXELS, MEMO_PIXELS, Bitmap.Config.ARGB_8888)
     val canvas = Canvas(bitmap)
     val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
@@ -583,6 +611,20 @@ private fun memoBitmap(text: String, hasPhoto: Boolean = false, design: String =
         canvas.drawLine(192f, 329f, 192f, 351f, paint)
     } else {
         when (design) {
+            "glass" -> {
+                paint.shader = android.graphics.LinearGradient(
+                    8f, 8f, 376f, 376f,
+                    intArrayOf(Color.argb(239, 248, 253, 255), Color.argb(202, 183, 220, 237)),
+                    null, android.graphics.Shader.TileMode.CLAMP,
+                )
+                canvas.drawRoundRect(8f, 8f, 376f, 376f, 40f, 40f, paint)
+                paint.shader = null
+                paint.color = Color.argb(224, 255, 255, 255)
+                paint.style = Paint.Style.STROKE
+                paint.strokeWidth = 4f
+                canvas.drawRoundRect(10f, 10f, 374f, 374f, 38f, 38f, paint)
+                paint.style = Paint.Style.FILL
+            }
             "mint" -> {
                 val leaf = Path().apply {
                     moveTo(102f, 14f)

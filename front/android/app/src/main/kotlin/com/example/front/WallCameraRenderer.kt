@@ -585,7 +585,8 @@ internal class WallCameraRenderer(
         val clip = FloatArray(4)
         val corners = FloatArray(8)
         val half = (memo?.sizeCm ?: draftSizeCm) / 200f
-        val offsets = floatArrayOf(-half, half, half, half, half, -half, -half, -half)
+        val halfWidth = half * bitmap.width / bitmap.height
+        val offsets = floatArrayOf(-halfWidth, half, halfWidth, half, halfWidth, -half, -halfWidth, -half)
         val world = floatArrayOf(0f, 0f, 0f, 1f)
         for (i in 0..3) {
             val side = offsets[i * 2]

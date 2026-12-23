@@ -1,4 +1,5 @@
 import 'dart:typed_data';
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
@@ -19,13 +20,19 @@ class _StickMemoPageState extends State<StickMemoPage> {
   final _picker = ImagePicker();
   Uint8List? _photoBytes;
   String? _photoMime;
+  Uint8List? _normalPhoto;
+  String? _normalMime;
+  Uint8List? _stripPhoto;
   bool _saving = false;
   bool _publishing = false;
   String? _cloudAnchorId;
   int _sizeCm = 28;
   bool _building = false;
-  String _design = 'yellow';
+  String _design = 'glass';
+  bool get _strip => _design == 'strip';
   static const _designs = {
+    'glass': ('서리 유리', Color(0xFFDDEFF5)),
+    'strip': ('사진 네 컷', Color(0xFFFAF2E9)),
     'yellow': ('노랑', Color(0xFFFFE88E)),
     'mint': ('민트 잎', Color(0xFFCCF3DB)),
     'pink': ('메롱', Color(0xFFFFB4CB)),
@@ -37,6 +44,96 @@ class _StickMemoPageState extends State<StickMemoPage> {
   void dispose() {
     _textController.dispose();
     super.dispose();
+  }
+
+  void _selectDesign(String design) {
+    if (design == _design) return;
+    setState(() {
+      if (design == 'strip' || _strip) {
+        _sizeCm = design == 'strip' ? 15 : 28;
+        if (_strip) {
+          _stripPhoto = _photoBytes;
+          _photoBytes = _normalPhoto;
+          _photoMime = _normalMime;
+        } else {
+          _normalPhoto = _photoBytes;
+          _normalMime = _photoMime;
+          _photoBytes = _stripPhoto;
+          _photoMime = _stripPhoto == null ? null : 'image/png';
+        }
+      }
+      _design = design;
+    });
+  }
+
+  Future<void> _pickStrip() async {
+    try {
+      final photos = await _picker.pickMultiImage(
+        limit: 4,
+        maxWidth: 900,
+        maxHeight: 900,
+        imageQuality: 85,
+      );
+      if (photos.isEmpty || !mounted || !_strip) return;
+      final recorder = ui.PictureRecorder();
+      final canvas = Canvas(recorder);
+      canvas.drawColor(const Color(0xFFF9F4EF), BlendMode.src);
+      for (var i = 0; i < 4; i++) {
+        final frame = Rect.fromLTWH(24, 33 + i * 250, 312, 229);
+        canvas.drawRect(frame, Paint()..color = const Color(0xFFE6DBD3));
+        if (i >= photos.length) continue;
+        final codec = await ui.instantiateImageCodec(
+          await photos[i].readAsBytes(),
+        );
+        try {
+          final image = (await codec.getNextFrame()).image;
+          try {
+            final fitted = applyBoxFit(
+              BoxFit.cover,
+              Size(image.width.toDouble(), image.height.toDouble()),
+              frame.size,
+            );
+            canvas.drawImageRect(
+              image,
+              Alignment.center.inscribe(
+                fitted.source,
+                Offset.zero &
+                    Size(image.width.toDouble(), image.height.toDouble()),
+              ),
+              frame,
+              Paint()..filterQuality = FilterQuality.medium,
+            );
+          } finally {
+            image.dispose();
+          }
+        } finally {
+          codec.dispose();
+        }
+      }
+      final picture = recorder.endRecording();
+      try {
+        final image = await picture.toImage(360, 1080);
+        try {
+          final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
+          if (bytes == null || !mounted || !_strip) return;
+          setState(() {
+            _photoBytes = bytes.buffer.asUint8List(
+              bytes.offsetInBytes,
+              bytes.lengthInBytes,
+            );
+            _photoMime = 'image/png';
+          });
+        } finally {
+          image.dispose();
+        }
+      } finally {
+        picture.dispose();
+      }
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('사진을 불러올 수 없어요')));
+    }
   }
 
   Future<void> _pickPhoto() async {
@@ -69,7 +166,7 @@ class _StickMemoPageState extends State<StickMemoPage> {
   Future<void> _save() async {
     if (_saving) return;
     final text = _textController.text.trim();
-    if (text.isEmpty) {
+    if (text.isEmpty && (!_strip || _photoBytes == null)) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text('메모 내용을 적어주세요'),
@@ -79,11 +176,12 @@ class _StickMemoPageState extends State<StickMemoPage> {
       return;
     }
 
+    final body = text.isEmpty ? "사진 네 컷" : text;
     setState(() => _saving = true);
     try {
       if (WallAr.isAvailable && MemoStore.instance.repository != null) {
         _cloudAnchorId ??= await WallAr.place(
-          text,
+          body,
           _sizeCm,
           _design,
           building: _building,
@@ -96,7 +194,7 @@ class _StickMemoPageState extends State<StickMemoPage> {
       }
       setState(() => _publishing = true);
       await MemoStore.instance.add(
-        text: text,
+        text: body,
         photoBytes: _photoBytes,
         photoMime: _photoMime,
         cloudAnchorId: _cloudAnchorId,
@@ -131,7 +229,10 @@ class _StickMemoPageState extends State<StickMemoPage> {
       builder: (context) => StatefulBuilder(
         builder: (context, update) {
           final meters = double.tryParse(value.replaceAll(',', '.'));
-          final valid = meters != null && meters >= 0.18 && meters <= 100;
+          final valid =
+              meters != null &&
+              meters >= (_strip ? 0.05 : 0.18) &&
+              meters <= 100;
           return AlertDialog(
             title: const Text('메모 크기'),
             content: TextField(
@@ -139,9 +240,11 @@ class _StickMemoPageState extends State<StickMemoPage> {
               keyboardType: const TextInputType.numberWithOptions(
                 decimal: true,
               ),
-              decoration: const InputDecoration(
-                labelText: '한 변 (m)',
-                helperText: '0.18 ~ 100 m',
+              decoration: InputDecoration(
+                labelText: _strip ? '세로 (m)' : '한 변 (m)',
+                helperText: _strip
+                    ? '0.05 ~ 100 m · 가로는 세로의 ⅓'
+                    : '0.18 ~ 100 m',
               ),
               onChanged: (text) => update(() => value = text.trim()),
             ),
@@ -214,11 +317,18 @@ class _StickMemoPageState extends State<StickMemoPage> {
                     ? null
                     : (value) => setState(() => _building = value),
               ),
-            Text('메모 한 변 · ${_sizeLabel(_sizeCm)}'),
+            Text(
+              _strip
+                  ? '가로 × 세로 · ${_sizeLabel((_sizeCm / 3).round())} × ${_sizeLabel(_sizeCm)}'
+                  : '메모 한 변 · ${_sizeLabel(_sizeCm)}',
+            ),
             Wrap(
               spacing: 8,
               children: [
-                for (final size in [18, 28, 40, 60, 200, 1000, 3000])
+                for (final size
+                    in (_strip
+                        ? [15, 30, 60, 200, 1000, 3000]
+                        : [18, 28, 40, 60, 200, 1000, 3000]))
                   ChoiceChip(
                     label: Text(_sizeLabel(size)),
                     selected: _sizeCm == size,
@@ -244,7 +354,7 @@ class _StickMemoPageState extends State<StickMemoPage> {
                     selected: _design == entry.key,
                     onSelected: _saving
                         ? null
-                        : (_) => setState(() => _design = entry.key),
+                        : (_) => _selectDesign(entry.key),
                   ),
               ],
             ),
@@ -259,7 +369,17 @@ class _StickMemoPageState extends State<StickMemoPage> {
                   _design == 'pink' ? 38 : 22,
                 ),
                 decoration: BoxDecoration(
-                  color: _designs[_design]!.$2,
+                  color: _design == 'glass' ? null : _designs[_design]!.$2,
+                  gradient: _design == 'glass'
+                      ? const LinearGradient(
+                          begin: Alignment.topLeft,
+                          end: Alignment.bottomRight,
+                          colors: [Color(0xEFF4FCFF), Color(0xCFBEDCE9)],
+                        )
+                      : null,
+                  border: _design == 'glass'
+                      ? Border.all(color: const Color(0xCBFFFFFF))
+                      : null,
                   borderRadius: switch (_design) {
                     'pink' => const BorderRadius.vertical(
                       top: Radius.circular(24),
@@ -295,6 +415,8 @@ class _StickMemoPageState extends State<StickMemoPage> {
                       child: Icon(
                         switch (_design) {
                           'pink' => Icons.pets_rounded,
+                          'glass' => Icons.layers_outlined,
+                          'strip' => Icons.photo_library_outlined,
                           'mint' => Icons.eco_rounded,
                           'blue' => Icons.confirmation_number_outlined,
                           'paper' => Icons.notes_rounded,
@@ -334,7 +456,7 @@ class _StickMemoPageState extends State<StickMemoPage> {
                       ClipRRect(
                         borderRadius: BorderRadius.circular(4),
                         child: AspectRatio(
-                          aspectRatio: 4 / 3,
+                          aspectRatio: _strip ? 2 / 3 : 4 / 3,
                           child: Stack(
                             fit: StackFit.expand,
                             children: [
@@ -371,9 +493,15 @@ class _StickMemoPageState extends State<StickMemoPage> {
             const SizedBox(height: 20),
             // 사진 최대 1장
             OutlinedButton.icon(
-              onPressed: _photoBytes == null ? _pickPhoto : null,
+              onPressed: _saving || _photoBytes != null
+                  ? null
+                  : (_strip ? _pickStrip : _pickPhoto),
               icon: const Icon(Icons.add_photo_alternate_outlined),
-              label: Text(_photoBytes == null ? '사진 추가 (최대 1장)' : '사진이 이미 있어요'),
+              label: Text(
+                _photoBytes == null
+                    ? (_strip ? '사진 고르기 (최대 4장)' : '사진 추가 (최대 1장)')
+                    : '사진이 이미 있어요',
+              ),
               style: OutlinedButton.styleFrom(
                 foregroundColor: const Color(0xFFFFF59D),
                 side: const BorderSide(color: Color(0x66FFF59D)),
