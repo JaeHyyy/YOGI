@@ -10,7 +10,8 @@ class SupabaseMemoRepository implements MemoRepository {
   final SupabaseClient _client;
   Future<void>? _signingIn;
 
-  static const fields = 'id, body, created_at, photo_path, size_cm, design';
+  static const fields =
+      'id, body, created_at, photo_path, size_cm, design, cloud_anchor_id';
   static const bucket = 'memo-photos';
 
   Future<void> _ensureSession() async {

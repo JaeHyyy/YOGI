@@ -24,6 +24,7 @@ class MainActivity : FlutterActivity() {
 
                 val intent = Intent(this, WallArActivity::class.java)
                     .putExtra("placement", call.method == "place")
+                    .putExtra("focused", call.argument<Boolean>("focused") == true)
                     .putExtra("mineOnly", call.argument<Boolean>("mineOnly") ?: false)
                     .putExtra("building", call.argument<Boolean>("building") == true)
                     .putExtra("size", call.argument<Int>("size") ?: 18)

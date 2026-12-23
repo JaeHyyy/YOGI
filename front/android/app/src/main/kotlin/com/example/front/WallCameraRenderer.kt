@@ -37,6 +37,7 @@ internal class WallCameraRenderer(
     private val buildingMode: Boolean,
     private val draftSizeCm: Int,
     private val mineOnly: Boolean,
+    private val focused: Boolean,
     private val updateOverlay: (List<ProjectedMemo>) -> Unit,
     private val updateTarget: (Boolean) -> Unit,
     private val updateSaveButton: (Boolean, String) -> Unit,
@@ -559,7 +560,10 @@ internal class WallCameraRenderer(
 
     private fun finishResolve() {
         resolvesRemaining--
-        if (resolved.isNotEmpty()) publishStatus("벽의 포스트잇을 탭하면 글과 사진을 볼 수 있어요")
+        if (resolved.isNotEmpty()) publishStatus(
+            if (focused) "위치를 찾았어요. 붙인 벽을 화면 가운데에 맞춰주세요"
+            else "벽의 포스트잇을 탭하면 글과 사진을 볼 수 있어요",
+        )
         else if (resolvesRemaining == 0) publishStatus(
             if (authorizationFailed) "공유 AR을 쓰려면 Google Cloud에서 YOGI 앱을 등록해야 해요"
             else "메모 위치를 찾지 못했어요. 벽을 비춘 뒤 화면을 다시 열어주세요",

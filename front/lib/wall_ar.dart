@@ -24,11 +24,13 @@ class WallAr {
   static Future<String?> discover(
     List<MemoNote> notes, {
     required bool mineOnly,
+    bool focused = false,
   }) {
     final anchored = notes.where((note) => note.cloudAnchorId != null).toList();
     return _channel.invokeMethod<String>('discover', {
       'ids': anchored.map((note) => note.cloudAnchorId!).toList(),
       'mineOnly': mineOnly,
+      'focused': focused,
       'sizes': anchored.map((note) => note.sizeCm).toList(),
       'designs': anchored.map((note) => note.design).toList(),
       'texts': anchored.map((note) => note.text).toList(),

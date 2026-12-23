@@ -22,6 +22,7 @@ import android.net.Uri
 import android.opengl.GLSurfaceView
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
@@ -70,7 +71,10 @@ class WallArActivity : Activity() {
         val sizes = intent.getIntArrayExtra("sizes") ?: intArrayOf()
         val designs = intent.getStringArrayListExtra("designs").orEmpty()
         val mineOnly = intent.getBooleanExtra("mineOnly", false)
-        val overlay = MemoOverlay(this, placement)
+        val focused = !placement && intent.getBooleanExtra("focused", false)
+        val overlay = MemoOverlay(this, placement, focused) {
+            status.post { status.text = "메모를 찾았어요. 눌러서 열어보세요" }
+        }
         status = TextView(this).apply {
             text = if (placement) "벽의 모서리나 무늬를 가운데에 두고 휴대폰을 옆으로 조금 움직이세요" else "메모를 붙인 벽을 비춰보세요"
             setTextColor(Color.WHITE)
@@ -93,6 +97,7 @@ class WallArActivity : Activity() {
             buildingMode = buildingMode,
             draftSizeCm = intent.getIntExtra("size", 18),
             mineOnly = mineOnly,
+            focused = focused,
             updateOverlay = { notes ->
                 overlay.show(notes)
                 notes.forEach { note ->
@@ -132,7 +137,7 @@ class WallArActivity : Activity() {
             if (placement) {
                 saveAction = action("여기에 붙이기") { renderer.requestHost() }.apply { isEnabled = false }
                 addView(saveAction)
-            } else {
+            } else if (!focused) {
                 addView(action("붙이기") { finishWith("compose") })
                 addView(action("내 메모") { finishWith("mine") })
             }
@@ -152,7 +157,7 @@ class WallArActivity : Activity() {
             val controls = LinearLayout(this@WallArActivity).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER
-                if (!placement) {
+                if (!placement && !focused) {
                     addView(action(if (mineOnly) "내 메모만 보는 중 · 전체 보기" else "내 메모만 보기") {
                         finishWith("toggleMine")
                     })
@@ -456,7 +461,19 @@ internal data class ProjectedMemo(
     val memo: WallMemo?,
 )
 
-private class MemoOverlay(activity: Activity, private val placement: Boolean) : View(activity) {
+private class MemoOverlay(
+    activity: Activity,
+    private val placement: Boolean,
+    private val focused: Boolean,
+    private val onFocusedMemoVisible: () -> Unit,
+) : View(activity) {
+    private var highlightedAt: Long? = null
+    private val highlight = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.rgb(255, 237, 154)
+        style = Paint.Style.STROKE
+        strokeJoin = Paint.Join.ROUND
+    }
+    private val outline = Path()
     @Volatile private var targetReady = false
     @Volatile private var scanPoints = emptyList<Pair<Float, Float>>()
     private val density = resources.displayMetrics.density
@@ -537,11 +554,37 @@ private class MemoOverlay(activity: Activity, private val placement: Boolean) : 
                 val (x, y) = centerOf(note)
                 canvas.drawCircle(x, y, 12f * density, pinPaint)
                 canvas.drawCircle(x, y, 3f * density, pinCenter)
+                if (focused) highlightMemo(canvas, note)
                 continue
             }
             if (mapNote(note)) {
                 canvas.drawBitmap(note.bitmap, matrix, paint)
             }
+            if (focused && note.memo != null) highlightMemo(canvas, note)
+        }
+    }
+
+    private fun highlightMemo(canvas: Canvas, note: ProjectedMemo) {
+        val (x, y) = centerOf(note)
+        if (x !in 0f..width.toFloat() || y !in 0f..height.toFloat()) return
+        val now = SystemClock.elapsedRealtime()
+        val start = highlightedAt ?: now.also {
+            highlightedAt = it
+            onFocusedMemoVisible()
+        }
+        val elapsed = now - start
+        if (elapsed >= 1600L) return
+        highlight.alpha = (255 * (1f - elapsed / 1600f)).toInt()
+        highlight.strokeWidth = 3f * density
+        if (isSmall(note)) {
+            canvas.drawCircle(x, y, 19f * density, highlight)
+        } else {
+            val c = note.corners
+            outline.reset()
+            outline.moveTo(c[0], c[1])
+            for (i in 1..3) outline.lineTo(c[i * 2], c[i * 2 + 1])
+            outline.close()
+            canvas.drawPath(outline, highlight)
         }
     }
 
