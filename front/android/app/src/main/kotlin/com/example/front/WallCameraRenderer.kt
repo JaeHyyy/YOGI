@@ -55,6 +55,8 @@ internal class WallCameraRenderer(
     private var buildingId: String? = null
     private var buildingSaveEnabled = false
     private val pendingBuildings = memos.filter { (id, _) -> id.startsWith("geo1:") }.toMutableList()
+    private val focusedBuilding = focused && memos.singleOrNull()?.first?.startsWith("geo1:") == true
+    private var buildingResolveFailure: String? = null
 
     private var hosting = false
     private var hostFuture: HostCloudAnchorFuture? = null
@@ -210,7 +212,7 @@ internal class WallCameraRenderer(
                 })
                 return
             }
-            if (draft == null && resolveStarted && resolvesRemaining > 0 && resolved.isEmpty()) {
+            if (draft == null && !focusedBuilding && resolveStarted && resolvesRemaining > 0 && resolved.isEmpty()) {
                 publishStatus("메모를 붙인 벽을 천천히 비춰보세요")
             }
 
@@ -230,6 +232,7 @@ internal class WallCameraRenderer(
             placementInProgress = pending != null || placementScan != null || hosting || saved
             val eye = camera.pose.translation
             val visible = resolved.mapNotNull { (anchor, memo) -> project(anchor, memo.photoPreview ?: memo.preview, eye, memo) }.toMutableList()
+            if (focusedBuilding) updateFocusedBuildingStatus(active, eye, visible.singleOrNull())
             pending?.let { anchor -> draft?.let { project(anchor, it, eye) } }?.let(visible::add)
             if (frame.timestamp != 0L && glassBackdropEnabled) {
                 try {
@@ -507,6 +510,7 @@ internal class WallCameraRenderer(
         if (saved) return
         val earth = active.earth
         if (earth == null || earth.earthState != com.google.ar.core.Earth.EarthState.ENABLED) {
+            buildingResolveFailure = "건물 위치를 사용할 수 없어요. 정확한 위치 권한과 Google AR 연결을 확인해주세요"
             updateTarget(false)
             publishStatus("이 기기에서 건물 위치를 사용할 수 없어요. 가까운 벽 모드를 사용해주세요")
             return
@@ -599,6 +603,10 @@ internal class WallCameraRenderer(
                                 resolved.add(anchor to memo)
                             }
                             if (state == Anchor.TerrainAnchorState.ERROR_NOT_AUTHORIZED) authorizationFailed = true
+                            if (state != Anchor.TerrainAnchorState.SUCCESS) {
+                                buildingResolveFailure = if (authorizationFailed) "Google AR이 지도 메모 조회 권한을 거부했어요"
+                                    else "Google에서 지도 메모의 높이를 불러오지 못했어요 (${state.name})"
+                            }
                             finishResolve()
                         }
                     }
@@ -645,6 +653,7 @@ internal class WallCameraRenderer(
 
     private fun finishResolve() {
         resolvesRemaining--
+        if (focusedBuilding) return
         if (resolved.isNotEmpty()) publishStatus(
             if (focused) "위치를 찾았어요. 붙인 벽을 화면 가운데에 맞춰주세요"
             else "벽의 포스트잇을 탭하면 글과 사진을 볼 수 있어요",
@@ -655,6 +664,42 @@ internal class WallCameraRenderer(
         )
     }
 
+    private fun updateFocusedBuildingStatus(active: Session, eye: FloatArray, projected: ProjectedMemo?) {
+        buildingResolveFailure?.let { publishStatus(it); return }
+        val anchor = resolved.singleOrNull()?.first
+        if (anchor == null) {
+            val earth = active.earth
+            val cameraPose = earth?.takeIf { it.trackingState == TrackingState.TRACKING }?.cameraGeospatialPose
+            publishStatus(when {
+                cameraPose == null -> "내 위치와 방향을 잡는 중이에요"
+                cameraPose.horizontalAccuracy > 8.0 || cameraPose.orientationYawAccuracy > 10.0 ->
+                    "위치·방향이 아직 정확하지 않아요 (위치 ${cameraPose.horizontalAccuracy.toInt()}m · 방향 ${cameraPose.orientationYawAccuracy.toInt()}°)"
+                resolvesRemaining == 0 -> "저장한 건물 위치를 불러오지 못했어요"
+                else -> "Google에서 저장한 건물 위치를 불러오는 중이에요"
+            })
+            return
+        }
+        if (anchor.trackingState != TrackingState.TRACKING) {
+            publishStatus("건물 위치를 찾았어요. 카메라가 그 위치를 추적하는 중이에요")
+            return
+        }
+        if (!isFacingViewer(anchor.pose, eye)) {
+            publishStatus("메모 뒷면 쪽에 있어요. 지도에서 고른 보는 자리 쪽으로 이동해주세요")
+            return
+        }
+        val c = projected?.corners
+        val inView = c != null && (0..3).minOf { c[it * 2] } <= width && (0..3).maxOf { c[it * 2] } >= 0f &&
+            (0..3).minOf { c[it * 2 + 1] } <= height && (0..3).maxOf { c[it * 2 + 1] } >= 0f
+        publishStatus(if (inView) "메모를 찾았어요. 눌러서 열어보세요"
+            else "메모 위치를 찾았지만 화면 밖이에요. 지도에서 찍은 높이 쪽을 비춰주세요")
+    }
+
+    private fun isFacingViewer(pose: Pose, eye: FloatArray): Boolean {
+        val normal = pose.yAxis
+        return normal[0] * (eye[0] - pose.tx()) + normal[1] * (eye[1] - pose.ty()) +
+            normal[2] * (eye[2] - pose.tz()) > 0f
+    }
+
     private fun project(anchor: Anchor, bitmap: Bitmap, eye: FloatArray, memo: WallMemo? = null): ProjectedMemo? {
         if (anchor.trackingState != TrackingState.TRACKING) return null
         val pose: Pose = anchor.pose
@@ -662,7 +707,7 @@ internal class WallCameraRenderer(
         val deltaX = eye[0] - pose.tx()
         val deltaY = eye[1] - pose.ty()
         val deltaZ = eye[2] - pose.tz()
-        if (n[0] * deltaX + n[1] * deltaY + n[2] * deltaZ <= 0f) return null
+        if (!isFacingViewer(pose, eye)) return null
 
         val rightLength = sqrt(n[0] * n[0] + n[2] * n[2])
         if (rightLength < 0.1f) return null
