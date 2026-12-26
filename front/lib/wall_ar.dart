@@ -14,11 +14,13 @@ class WallAr {
     int sizeCm,
     String design, {
     bool building = false,
+    String font = 'default',
   }) => _channel.invokeMethod<String>('place', {
     'preview': text,
     'size': sizeCm,
     'design': design,
     'building': building,
+    'font': font,
   });
 
   static Future<String?> discover(
@@ -32,6 +34,7 @@ class WallAr {
       'mineOnly': mineOnly,
       'focused': focused,
       'sizes': anchored.map((note) => note.sizeCm).toList(),
+      'fonts': anchored.map((note) => note.font).toList(),
       'designs': anchored.map((note) => note.design).toList(),
       'texts': anchored.map((note) => note.text).toList(),
       'photos': anchored.map((note) => note.photoUrl ?? '').toList(),

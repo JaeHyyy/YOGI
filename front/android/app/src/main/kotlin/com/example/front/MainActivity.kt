@@ -28,6 +28,8 @@ class MainActivity : FlutterActivity() {
                     .putExtra("mineOnly", call.argument<Boolean>("mineOnly") ?: false)
                     .putExtra("building", call.argument<Boolean>("building") == true)
                     .putExtra("size", call.argument<Int>("size") ?: 18)
+                    .putExtra("font", call.argument<String>("font"))
+                    .putExtra("fonts", ArrayList(call.argument<List<String>>("fonts").orEmpty()))
                     .putExtra("design", call.argument<String>("design"))
                     .putExtra("sizes", call.argument<List<Int>>("sizes").orEmpty().toIntArray())
                     .putExtra("designs", ArrayList(call.argument<List<String>>("designs").orEmpty()))

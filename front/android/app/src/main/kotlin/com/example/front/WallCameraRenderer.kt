@@ -35,6 +35,7 @@ internal class WallCameraRenderer(
     private val memos: List<Pair<String, WallMemo>>,
     private val draft: Bitmap?,
     private val buildingMode: Boolean,
+    private val draftGlass: Boolean,
     private val draftSizeCm: Int,
     private val mineOnly: Boolean,
     private val focused: Boolean,
@@ -74,6 +75,11 @@ internal class WallCameraRenderer(
     private var positionAttribute = 0
     private var uvAttribute = 0
     private var sampler = 0
+    private var blurUniform = 0
+    private var panelAttribute = 0
+    private val panel = bufferOf(0f, 0f, 1f, 0f, 0f, 1f, 1f, 1f)
+    private val glassVertices = bufferOf(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f)
+    private val glassUv = bufferOf(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f)
     private val vertices = bufferOf(-1f, -1f, 1f, -1f, -1f, 1f, 1f, 1f)
     private val uv = bufferOf(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f)
     private val view = FloatArray(16)
@@ -110,10 +116,13 @@ internal class WallCameraRenderer(
         val vertex = shader(GL_VERTEX_SHADER, """
             attribute vec2 position;
             attribute vec2 texCoord;
+            attribute vec2 panelCoord;
             varying vec2 cameraUv;
+            varying vec2 panelUv;
             void main() {
                 gl_Position = vec4(position, 0.0, 1.0);
                 cameraUv = texCoord;
+                panelUv = panelCoord;
             }
         """.trimIndent())
         val fragment = shader(GL_FRAGMENT_SHADER, """
@@ -121,7 +130,24 @@ internal class WallCameraRenderer(
             precision mediump float;
             uniform samplerExternalOES cameraTexture;
             varying vec2 cameraUv;
-            void main() { gl_FragColor = texture2D(cameraTexture, cameraUv); }
+            varying vec2 panelUv;
+            uniform int blurPanel;
+            void main() {
+                vec4 center = texture2D(cameraTexture, cameraUv);
+                if (blurPanel == 0) { gl_FragColor = center; return; }
+                vec2 border = max(abs(panelUv - 0.5) - 0.37, 0.0);
+                if (length(border) > 0.10) discard;
+                vec4 sum = center * 4.0;
+                for (int i = -1; i <= 1; ++i) {
+                    for (int j = -1; j <= 1; ++j) {
+                        if (i != 0 || j != 0) {
+                            vec2 sampleUv = clamp(cameraUv + vec2(float(i), float(j)) * .012, 0.0, 1.0);
+                            sum += texture2D(cameraTexture, sampleUv);
+                        }
+                    }
+                }
+                gl_FragColor = mix(sum / 12.0, vec4(.10, .15, .25, 1.0), .34);
+            }
         """.trimIndent())
         glAttachShader(program, vertex)
         glAttachShader(program, fragment)
@@ -131,6 +157,8 @@ internal class WallCameraRenderer(
         positionAttribute = glGetAttribLocation(program, "position")
         uvAttribute = glGetAttribLocation(program, "texCoord")
         sampler = glGetUniformLocation(program, "cameraTexture")
+        blurUniform = glGetUniformLocation(program, "blurPanel")
+        panelAttribute = glGetAttribLocation(program, "panelCoord")
     }
 
     override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
@@ -190,6 +218,11 @@ internal class WallCameraRenderer(
             val eye = camera.pose.translation
             val visible = resolved.mapNotNull { (anchor, memo) -> project(anchor, memo.photoPreview ?: memo.preview, eye, memo) }.toMutableList()
             pending?.let { anchor -> draft?.let { project(anchor, it, eye) } }?.let(visible::add)
+            if (frame.timestamp != 0L) {
+                for (note in visible) {
+                    if (note.memo?.design == "glass" || (note.memo == null && draftGlass)) drawGlassBackdrop(frame, note)
+                }
+            }
             updateOverlay(visible.sortedByDescending { it.distance })
             updateScanPoints(scanPoints.mapNotNull(::screenPoint))
         } catch (error: Exception) {
@@ -613,26 +646,47 @@ internal class WallCameraRenderer(
         updateStatus(message)
     }
 
-    private fun drawCamera(frame: Frame) {
-        vertices.position(0)
-        uv.position(0)
+    private fun drawCamera(frame: Frame) = drawCameraQuad(frame, vertices, uv, false)
+
+    private fun drawGlassBackdrop(frame: Frame, note: ProjectedMemo) {
+        val c = note.corners
+        if (c.any { !it.isFinite() }) return
+        val w = (0..3).maxOf { c[it * 2] } - (0..3).minOf { c[it * 2] }
+        val h = (0..3).maxOf { c[it * 2 + 1] } - (0..3).minOf { c[it * 2 + 1] }
+        if (w < 36f || h < 36f) return
+        glassVertices.position(0)
+        for (i in intArrayOf(0, 1, 3, 2)) {
+            glassVertices.put(2f * c[i * 2] / width - 1f)
+            glassVertices.put(1f - 2f * c[i * 2 + 1] / height)
+        }
+        drawCameraQuad(frame, glassVertices, glassUv, true)
+    }
+
+    private fun drawCameraQuad(frame: Frame, positions: java.nio.FloatBuffer, coordinates: java.nio.FloatBuffer, blur: Boolean) {
+        positions.position(0)
+        coordinates.position(0)
         frame.transformCoordinates2d(
-            Coordinates2d.OPENGL_NORMALIZED_DEVICE_COORDINATES, vertices,
-            Coordinates2d.TEXTURE_NORMALIZED, uv,
+            Coordinates2d.OPENGL_NORMALIZED_DEVICE_COORDINATES, positions,
+            Coordinates2d.TEXTURE_NORMALIZED, coordinates,
         )
-        vertices.position(0)
-        uv.position(0)
+        positions.position(0)
+        coordinates.position(0)
+        panel.position(0)
         glUseProgram(program)
         glActiveTexture(GL_TEXTURE0)
         glBindTexture(GL_TEXTURE_EXTERNAL_OES, texture)
         glUniform1i(sampler, 0)
+        glUniform1i(blurUniform, if (blur) 1 else 0)
         glEnableVertexAttribArray(positionAttribute)
         glEnableVertexAttribArray(uvAttribute)
-        glVertexAttribPointer(positionAttribute, 2, GL_FLOAT, false, 0, vertices)
-        glVertexAttribPointer(uvAttribute, 2, GL_FLOAT, false, 0, uv)
+        glEnableVertexAttribArray(panelAttribute)
+        glVertexAttribPointer(positionAttribute, 2, GL_FLOAT, false, 0, positions)
+        glVertexAttribPointer(uvAttribute, 2, GL_FLOAT, false, 0, coordinates)
+        glVertexAttribPointer(panelAttribute, 2, GL_FLOAT, false, 0, panel)
         glDrawArrays(GL_TRIANGLE_STRIP, 0, 4)
         glDisableVertexAttribArray(positionAttribute)
         glDisableVertexAttribArray(uvAttribute)
+        glDisableVertexAttribArray(panelAttribute)
     }
 
     private fun shader(type: Int, code: String): Int = glCreateShader(type).also {

@@ -12,6 +12,8 @@ class MemoNote {
     this.cloudAnchorId,
     this.sizeCm = 18,
     this.design = 'yellow',
+    this.font = 'default',
+    this.privateOnly = false,
   });
 
   final String id;
@@ -22,6 +24,8 @@ class MemoNote {
   final String? cloudAnchorId;
   final int sizeCm;
   final String design;
+  final String font;
+  final bool privateOnly;
 }
 
 abstract interface class MemoRepository {
@@ -39,6 +43,8 @@ abstract interface class MemoRepository {
     String? cloudAnchorId,
     int sizeCm = 18,
     String design = 'yellow',
+    String font = 'default',
+    bool privateOnly = false,
   });
   Future<void> remove(MemoNote note);
 }
@@ -87,6 +93,8 @@ class MemoStore extends ChangeNotifier {
     String? cloudAnchorId,
     int sizeCm = 18,
     String design = 'yellow',
+    String font = 'default',
+    bool privateOnly = false,
   }) async {
     final now = DateTime.now();
     final remote = repository;
@@ -98,6 +106,8 @@ class MemoStore extends ChangeNotifier {
             photoBytes: photoBytes,
             sizeCm: sizeCm,
             design: design,
+            font: font,
+            privateOnly: privateOnly,
           )
         : await remote.add(
             text.trim(),
@@ -106,6 +116,8 @@ class MemoStore extends ChangeNotifier {
             cloudAnchorId: cloudAnchorId,
             sizeCm: sizeCm,
             design: design,
+            font: font,
+            privateOnly: privateOnly,
           );
     _revision++;
     _notes.removeWhere((existing) => existing.id == note.id);

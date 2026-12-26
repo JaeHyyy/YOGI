@@ -11,8 +11,9 @@ class SupabaseMemoRepository implements MemoRepository {
   Future<void>? _signingIn;
 
   static const fields =
-      'id, body, created_at, photo_path, size_cm, design, cloud_anchor_id';
+      'id, body, created_at, photo_path, size_cm, design, cloud_anchor_id, font, private_only';
   static const bucket = 'memo-photos';
+  static const privateBucket = 'memo-photos-private';
 
   Future<void> _ensureSession() async {
     if (_client.auth.currentSession != null) return;
@@ -33,7 +34,7 @@ class SupabaseMemoRepository implements MemoRepository {
         .from('memos')
         .select(fields)
         .order('created_at', ascending: false);
-    return rows.map(_read).toList();
+    return Future.wait(rows.map(_read));
   }
 
   @override
@@ -45,14 +46,14 @@ class SupabaseMemoRepository implements MemoRepository {
   }) async {
     await _ensureSession();
     final rows = await _client.rpc<List<dynamic>>(
-      anchoredOnly ? 'nearby_wall_memos_v2' : 'nearby_memos',
+      anchoredOnly ? 'nearby_wall_memos_v3' : 'nearby_memos',
       params: {
         'lat': latitude,
         'lng': longitude,
         if (anchoredOnly) 'mine_only': mineOnly,
       },
     );
-    return rows.cast<Map<String, dynamic>>().map(_read).toList();
+    return Future.wait(rows.cast<Map<String, dynamic>>().map(_read));
   }
 
   @override
@@ -63,6 +64,8 @@ class SupabaseMemoRepository implements MemoRepository {
     String? cloudAnchorId,
     int sizeCm = 18,
     String design = 'yellow',
+    String font = 'default',
+    bool privateOnly = false,
   }) async {
     final parts = cloudAnchorId?.split(':');
     final geospatial = parts?.length == 8 && parts?.first == 'geo1';
@@ -86,7 +89,7 @@ class SupabaseMemoRepository implements MemoRepository {
       };
       path = '$userId/${DateTime.now().microsecondsSinceEpoch}.$extension';
       await _client.storage
-          .from(bucket)
+          .from(privateOnly ? privateBucket : bucket)
           .uploadBinary(
             path,
             photoBytes,
@@ -104,6 +107,8 @@ class SupabaseMemoRepository implements MemoRepository {
           'cloud_anchor_id': ?cloudAnchorId,
           'size_cm': sizeCm,
           'design': design,
+          'font': font,
+          'private_only': privateOnly,
         })
         .select(fields)
         .single();
@@ -117,19 +122,36 @@ class SupabaseMemoRepository implements MemoRepository {
         .from('memos')
         .delete()
         .eq('id', note.id)
-        .select('photo_path')
+        .select('photo_path, private_only')
         .maybeSingle();
     final path = row?['photo_path'] as String?;
     if (path == null) return;
     try {
-      await _client.storage.from(bucket).remove([path]);
+      await _client.storage
+          .from(row?['private_only'] == true ? privateBucket : bucket)
+          .remove([path]);
     } on StorageException {
       // The memo deletion has already committed.
     }
   }
 
-  MemoNote _read(Map<String, dynamic> row) {
+  Future<MemoNote> _read(Map<String, dynamic> row) async {
     final path = row['photo_path'] as String?;
+    final privateOnly = row['private_only'] == true;
+    String? photoUrl;
+    if (path != null) {
+      if (privateOnly) {
+        try {
+          photoUrl = await _client.storage
+              .from(privateBucket)
+              .createSignedUrl(path, 900);
+        } on StorageException {
+          // Preserve the memo if its image is unavailable.
+        }
+      } else {
+        photoUrl = _client.storage.from(bucket).getPublicUrl(path);
+      }
+    }
     return MemoNote(
       id: row['id'] as String,
       text: row['body'] as String,
@@ -137,9 +159,9 @@ class SupabaseMemoRepository implements MemoRepository {
       sizeCm: row['size_cm'] as int? ?? 18,
       design: row['design'] as String? ?? 'yellow',
       createdAt: DateTime.parse(row['created_at'] as String).toLocal(),
-      photoUrl: path == null
-          ? null
-          : _client.storage.from(bucket).getPublicUrl(path),
+      photoUrl: photoUrl,
+      privateOnly: privateOnly,
+      font: row['font'] as String? ?? 'default',
     );
   }
 }

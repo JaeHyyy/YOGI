@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 
 import 'memo_store.dart';
+import 'memo_typeface.dart';
 import 'wall_ar.dart';
 
 /// 포스트잇에 글/사진 붙이는 작성 화면
@@ -28,10 +29,12 @@ class _StickMemoPageState extends State<StickMemoPage> {
   String? _cloudAnchorId;
   int _sizeCm = 28;
   bool _building = false;
+  bool _privateOnly = false;
+  String _font = 'default';
   String _design = 'glass';
   bool get _strip => _design == 'strip';
   static const _designs = {
-    'glass': ('서리 유리', Color(0xFFDDEFF5)),
+    'glass': ('글래스', Color(0xFFDDEFF5)),
     'strip': ('사진 네 컷', Color(0xFFFAF2E9)),
     'yellow': ('노랑', Color(0xFFFFE88E)),
     'mint': ('민트 잎', Color(0xFFCCF3DB)),
@@ -185,6 +188,7 @@ class _StickMemoPageState extends State<StickMemoPage> {
           _sizeCm,
           _design,
           building: _building,
+          font: _font,
         );
         if (!mounted) return;
         if (_cloudAnchorId == null) {
@@ -200,6 +204,8 @@ class _StickMemoPageState extends State<StickMemoPage> {
         cloudAnchorId: _cloudAnchorId,
         sizeCm: _sizeCm,
         design: _design,
+        font: _font,
+        privateOnly: _privateOnly,
       );
     } catch (error) {
       if (!mounted) return;
@@ -268,6 +274,36 @@ class _StickMemoPageState extends State<StickMemoPage> {
   }
 
   String _sizeLabel(int cm) => cm < 100 ? '$cm cm' : '${cm / 100} m';
+
+  Widget _memoPreview(Widget child) {
+    if (_design != 'glass') return child;
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(22),
+      child: Stack(
+        children: [
+          const Positioned.fill(
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  colors: [
+                    Color(0xFF4572EF),
+                    Color(0xFF1F2437),
+                    Color(0xFFE060BA),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          BackdropFilter(
+            filter: ui.ImageFilter.blur(sigmaX: 14, sigmaY: 14),
+            child: child,
+          ),
+        ],
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -343,6 +379,35 @@ class _StickMemoPageState extends State<StickMemoPage> {
               ],
             ),
             const SizedBox(height: 10),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('나만 보기'),
+              subtitle: const Text('내 계정에서만 이 메모와 사진을 볼 수 있어요'),
+              value: _privateOnly,
+              onChanged: _saving
+                  ? null
+                  : (value) => setState(() => _privateOnly = value),
+            ),
+            const Text('글씨체'),
+            Wrap(
+              spacing: 8,
+              children: [
+                for (final entry in const {
+                  'default': '기본',
+                  'serif': '명조',
+                  'mono': '고정폭',
+                  'bold': '굵게',
+                }.entries)
+                  ChoiceChip(
+                    label: Text(entry.value, style: memoTypeface(entry.key)),
+                    selected: _font == entry.key,
+                    onSelected: _saving
+                        ? null
+                        : (_) => setState(() => _font = entry.key),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 10),
             const Text('메모 디자인'),
             Wrap(
               spacing: 8,
@@ -361,132 +426,138 @@ class _StickMemoPageState extends State<StickMemoPage> {
             const SizedBox(height: 14),
             Transform.rotate(
               angle: -0.02,
-              child: Container(
-                padding: EdgeInsets.fromLTRB(
-                  20,
-                  18,
-                  20,
-                  _design == 'pink' ? 38 : 22,
-                ),
-                decoration: BoxDecoration(
-                  color: _design == 'glass' ? null : _designs[_design]!.$2,
-                  gradient: _design == 'glass'
-                      ? const LinearGradient(
-                          begin: Alignment.topLeft,
-                          end: Alignment.bottomRight,
-                          colors: [Color(0xEFF4FCFF), Color(0xCFBEDCE9)],
-                        )
-                      : null,
-                  border: _design == 'glass'
-                      ? Border.all(color: const Color(0xCBFFFFFF))
-                      : null,
-                  borderRadius: switch (_design) {
-                    'pink' => const BorderRadius.vertical(
-                      top: Radius.circular(24),
-                      bottom: Radius.circular(76),
-                    ),
-                    'mint' => const BorderRadius.only(
-                      topLeft: Radius.circular(56),
-                      topRight: Radius.circular(18),
-                      bottomLeft: Radius.circular(24),
-                      bottomRight: Radius.circular(65),
-                    ),
-                    'blue' => BorderRadius.circular(14),
-                    'paper' => const BorderRadius.only(
-                      topLeft: Radius.circular(4),
-                      topRight: Radius.circular(4),
-                      bottomRight: Radius.circular(22),
-                    ),
-                    _ => BorderRadius.circular(22),
-                  },
-                  boxShadow: const [
-                    BoxShadow(
-                      color: Color(0x66000000),
-                      blurRadius: 16,
-                      offset: Offset(4, 8),
-                    ),
-                  ],
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Align(
-                      alignment: Alignment.topCenter,
-                      child: Icon(
-                        switch (_design) {
-                          'pink' => Icons.pets_rounded,
-                          'glass' => Icons.layers_outlined,
-                          'strip' => Icons.photo_library_outlined,
-                          'mint' => Icons.eco_rounded,
-                          'blue' => Icons.confirmation_number_outlined,
-                          'paper' => Icons.notes_rounded,
-                          _ => Icons.push_pin_rounded,
-                        },
-                        color: switch (_design) {
-                          'mint' => const Color(0xFF2A7259),
-                          'blue' => const Color(0xFF315E96),
-                          'paper' => const Color(0xFF85654E),
-                          _ => const Color(0xFFA03756),
-                        },
-                        size: 27,
+              child: _memoPreview(
+                Container(
+                  padding: EdgeInsets.fromLTRB(
+                    20,
+                    18,
+                    20,
+                    _design == 'pink' ? 38 : 22,
+                  ),
+                  decoration: BoxDecoration(
+                    color: _design == 'glass' ? null : _designs[_design]!.$2,
+                    gradient: _design == 'glass'
+                        ? const LinearGradient(
+                            begin: Alignment.topLeft,
+                            end: Alignment.bottomRight,
+                            colors: [Color(0x73FFFFFF), Color(0x4697ACED)],
+                          )
+                        : null,
+                    border: _design == 'glass'
+                        ? Border.all(color: const Color(0xCBFFFFFF))
+                        : null,
+                    borderRadius: switch (_design) {
+                      'pink' => const BorderRadius.vertical(
+                        top: Radius.circular(24),
+                        bottom: Radius.circular(76),
                       ),
-                    ),
-                    const SizedBox(height: 8),
-                    TextField(
-                      controller: _textController,
-                      maxLines: 8,
-                      minLines: 5,
-                      maxLength: 280,
-                      style: const TextStyle(
-                        color: Color(0xFF222222),
-                        fontSize: 18,
-                        height: 1.4,
-                        fontWeight: FontWeight.w500,
+                      'mint' => const BorderRadius.only(
+                        topLeft: Radius.circular(56),
+                        topRight: Radius.circular(18),
+                        bottomLeft: Radius.circular(24),
+                        bottomRight: Radius.circular(65),
                       ),
-                      cursorColor: const Color(0xFFC62828),
-                      decoration: const InputDecoration(
-                        hintText: '이 자리에 남길 말을 적어봐…',
-                        hintStyle: TextStyle(color: Color(0xFF9E9E9E)),
-                        border: InputBorder.none,
-                        counterStyle: TextStyle(color: Color(0xFF757575)),
+                      'blue' => BorderRadius.circular(14),
+                      'paper' => const BorderRadius.only(
+                        topLeft: Radius.circular(4),
+                        topRight: Radius.circular(4),
+                        bottomRight: Radius.circular(22),
                       ),
-                    ),
-                    if (_photoBytes != null) ...[
+                      _ => BorderRadius.circular(22),
+                    },
+                    boxShadow: const [
+                      BoxShadow(
+                        color: Color(0x66000000),
+                        blurRadius: 16,
+                        offset: Offset(4, 8),
+                      ),
+                    ],
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Align(
+                        alignment: Alignment.topCenter,
+                        child: Icon(
+                          switch (_design) {
+                            'pink' => Icons.pets_rounded,
+                            'glass' => Icons.layers_outlined,
+                            'strip' => Icons.photo_library_outlined,
+                            'mint' => Icons.eco_rounded,
+                            'blue' => Icons.confirmation_number_outlined,
+                            'paper' => Icons.notes_rounded,
+                            _ => Icons.push_pin_rounded,
+                          },
+                          color: switch (_design) {
+                            'mint' => const Color(0xFF2A7259),
+                            'blue' => const Color(0xFF315E96),
+                            'paper' => const Color(0xFF85654E),
+                            _ => const Color(0xFFA03756),
+                          },
+                          size: 27,
+                        ),
+                      ),
                       const SizedBox(height: 8),
-                      ClipRRect(
-                        borderRadius: BorderRadius.circular(4),
-                        child: AspectRatio(
-                          aspectRatio: _strip ? 2 / 3 : 4 / 3,
-                          child: Stack(
-                            fit: StackFit.expand,
-                            children: [
-                              Image.memory(_photoBytes!, fit: BoxFit.contain),
-                              Positioned(
-                                top: 6,
-                                right: 6,
-                                child: Material(
-                                  color: Colors.black54,
-                                  shape: const CircleBorder(),
-                                  child: InkWell(
-                                    customBorder: const CircleBorder(),
-                                    onTap: _clearPhoto,
-                                    child: const Padding(
-                                      padding: EdgeInsets.all(6),
-                                      child: Icon(
-                                        Icons.close,
-                                        size: 18,
-                                        color: Colors.white,
+                      TextField(
+                        controller: _textController,
+                        maxLines: 8,
+                        minLines: 5,
+                        maxLength: 280,
+                        style: memoTypeface(_font).copyWith(
+                          color: _design == 'glass'
+                              ? Colors.white
+                              : const Color(0xFF222222),
+                          fontSize: 18,
+                          height: 1.4,
+                          fontWeight: _font == 'bold'
+                              ? FontWeight.w800
+                              : FontWeight.w500,
+                        ),
+                        cursorColor: const Color(0xFFC62828),
+                        decoration: const InputDecoration(
+                          hintText: '이 자리에 남길 말을 적어봐…',
+                          hintStyle: TextStyle(color: Color(0xFF9E9E9E)),
+                          border: InputBorder.none,
+                          counterStyle: TextStyle(color: Color(0xFF757575)),
+                        ),
+                      ),
+                      if (_photoBytes != null) ...[
+                        const SizedBox(height: 8),
+                        ClipRRect(
+                          borderRadius: BorderRadius.circular(4),
+                          child: AspectRatio(
+                            aspectRatio: _strip ? 2 / 3 : 4 / 3,
+                            child: Stack(
+                              fit: StackFit.expand,
+                              children: [
+                                Image.memory(_photoBytes!, fit: BoxFit.contain),
+                                Positioned(
+                                  top: 6,
+                                  right: 6,
+                                  child: Material(
+                                    color: Colors.black54,
+                                    shape: const CircleBorder(),
+                                    child: InkWell(
+                                      customBorder: const CircleBorder(),
+                                      onTap: _clearPhoto,
+                                      child: const Padding(
+                                        padding: EdgeInsets.all(6),
+                                        child: Icon(
+                                          Icons.close,
+                                          size: 18,
+                                          color: Colors.white,
+                                        ),
                                       ),
                                     ),
                                   ),
                                 ),
-                              ),
-                            ],
+                              ],
+                            ),
                           ),
                         ),
-                      ),
+                      ],
                     ],
-                  ],
+                  ),
                 ),
               ),
             ),

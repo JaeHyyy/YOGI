@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import 'memo_store.dart';
+import 'memo_typeface.dart';
 import 'wall_ar.dart';
 
 /// 내가 붙인 메모 목록
@@ -176,6 +177,38 @@ class _MyMemoDetail extends StatefulWidget {
 
 class _MyMemoDetailState extends State<_MyMemoDetail> {
   bool _opening = false;
+  bool _deleting = false;
+
+  Future<void> _delete() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('메모를 삭제할까요?'),
+        content: const Text('이 메모가 내 메모와 붙여둔 자리에서 사라져요.'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('취소'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('삭제'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted || _deleting) return;
+    setState(() => _deleting = true);
+    try {
+      await MemoStore.instance.remove(widget.note);
+      if (mounted) Navigator.of(context).pop();
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _deleting = false);
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('메모를 삭제할 수 없어요')));
+    }
+  }
 
   Future<void> _findMemo() async {
     if (_opening) return;
@@ -205,6 +238,13 @@ class _MyMemoDetailState extends State<_MyMemoDetail> {
       appBar: AppBar(
         backgroundColor: Colors.transparent,
         title: const Text('내 메모'),
+        actions: [
+          IconButton(
+            tooltip: '메모 삭제',
+            onPressed: _deleting ? null : _delete,
+            icon: const Icon(Icons.delete_outline),
+          ),
+        ],
       ),
       body: ListView(
         padding: const EdgeInsets.fromLTRB(18, 8, 18, 24),
@@ -222,8 +262,8 @@ class _MyMemoDetailState extends State<_MyMemoDetail> {
                   children: [
                     Text(
                       note.text,
-                      style: const TextStyle(
-                        color: Color(0xFF282235),
+                      style: memoTypeface(note.font).copyWith(
+                        color: const Color(0xFF282235),
                         fontSize: 23,
                         height: 1.45,
                       ),
@@ -270,7 +310,7 @@ class _MyMemoDetailState extends State<_MyMemoDetail> {
                     ],
                     const SizedBox(height: 20),
                     Text(
-                      '${_memoDate(note.createdAt)}에 붙였어요',
+                      '${_memoDate(note.createdAt)}에 붙였어요${note.privateOnly ? ' · 나만 보기' : ''}',
                       style: const TextStyle(
                         color: Color(0xFF534858),
                         fontSize: 13,
