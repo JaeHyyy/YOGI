@@ -161,6 +161,16 @@ class WallArActivity : Activity() {
             val controls = LinearLayout(this@WallArActivity).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER
+                addView(LinearLayout(context).apply {
+                    gravity = Gravity.CENTER
+                    val levels = listOf(1f to "1×", 1.5f to "1.5×", 2f to "2×", 3f to "3×")
+                    levels.forEach { (level, label) ->
+                        addView(action(label) {
+                            renderer.zoom = level
+                            for (i in 0 until childCount) getChildAt(i).isEnabled = levels[i].first != level
+                        }.apply { isEnabled = level != 1f })
+                    }
+                })
                 if (!placement && !focused) {
                     addView(action(if (mineOnly) "내 메모만 보는 중 · 전체 보기" else "내 메모만 보기") {
                         finishWith("toggleMine")

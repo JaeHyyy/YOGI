@@ -80,9 +80,12 @@ internal class WallCameraRenderer(
     private var panelAttribute = 0
     private val panel = bufferOf(0f, 0f, 1f, 0f, 0f, 1f, 1f, 1f)
     private val glassVertices = bufferOf(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f)
-    private val glassUv = bufferOf(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f)
     private val vertices = bufferOf(-1f, -1f, 1f, -1f, -1f, 1f, 1f, 1f)
     private val uv = bufferOf(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f)
+    private val sampleVertices = bufferOf(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f)
+    @Volatile var zoom = 1f
+    private var frameZoom = 1f
+    private var glassBackdropEnabled = true
     private val view = FloatArray(16)
     private val projection = FloatArray(16)
     private val viewProjection = FloatArray(16)
@@ -107,6 +110,7 @@ internal class WallCameraRenderer(
         glGenTextures(1, names, 0)
         texture = names[0]
         textureBound = false
+        glassBackdropEnabled = true
         glBindTexture(GL_TEXTURE_EXTERNAL_OES, texture)
         glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_MIN_FILTER, GL_LINEAR)
         glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_MAG_FILTER, GL_LINEAR)
@@ -179,6 +183,7 @@ internal class WallCameraRenderer(
             }
             active.setDisplayGeometry(rotation(), width, height)
             val frame = active.update()
+            frameZoom = zoom
             if (frame.timestamp != 0L) drawCamera(frame)
             while (true) (completed.poll() ?: break).invoke()
 
@@ -209,6 +214,10 @@ internal class WallCameraRenderer(
 
             camera.getViewMatrix(view, 0)
             camera.getProjectionMatrix(projection, 0, 0.05f, 1000f)
+            for (column in 0..3) {
+                projection[column * 4] *= frameZoom
+                projection[column * 4 + 1] *= frameZoom
+            }
             Matrix.multiplyMM(viewProjection, 0, projection, 0, view, 0)
             if (draft == null) {
                 startResolves(active)
@@ -219,15 +228,22 @@ internal class WallCameraRenderer(
             val eye = camera.pose.translation
             val visible = resolved.mapNotNull { (anchor, memo) -> project(anchor, memo.photoPreview ?: memo.preview, eye, memo) }.toMutableList()
             pending?.let { anchor -> draft?.let { project(anchor, it, eye) } }?.let(visible::add)
-            if (frame.timestamp != 0L) {
-                for (note in visible) {
-                    if (note.memo?.design == "glass" || (note.memo == null && draftGlass)) drawGlassBackdrop(frame, note)
+            if (frame.timestamp != 0L && glassBackdropEnabled) {
+                try {
+                    for (note in visible) {
+                        if (note.memo?.design == "glass" || (note.memo == null && draftGlass)) drawGlassBackdrop(frame, note)
+                    }
+                } catch (error: Exception) {
+                    glassBackdropEnabled = false
+                    Log.w("YogiWallAR", "Glass backdrop disabled for this camera session", error)
                 }
             }
             updateOverlay(visible.sortedByDescending { it.distance })
             updateScanPoints(scanPoints.mapNotNull(::screenPoint))
         } catch (error: Exception) {
-            publishStatus("AR 카메라를 사용할 수 없어요 (" + error.javaClass.simpleName + ")")
+            val message = "AR 카메라를 사용할 수 없어요 (" + error.javaClass.simpleName + ")"
+            if (previousStatus != message) Log.e("YogiWallAR", "AR frame failed", error)
+            publishStatus(message)
             updateOverlay(emptyList())
         }
     }
@@ -460,7 +476,13 @@ internal class WallCameraRenderer(
     }
 
     private fun hitWall(frame: Frame, x: Float, y: Float): HitResult? =
-        selectWallHit(frame.hitTest(x, y))
+        selectWallHit(hitAtScreenPoint(frame, x, y))
+
+    private fun hitAtScreenPoint(frame: Frame, x: Float, y: Float): List<HitResult> {
+        val centerX = width / 2f
+        val centerY = height / 2f
+        return frame.hitTest(centerX + (x - centerX) / frameZoom, centerY + (y - centerY) / frameZoom)
+    }
 
     private fun selectWallHit(hits: List<HitResult>): HitResult? {
         val wall = hits.firstOrNull { hit ->
@@ -498,7 +520,7 @@ internal class WallCameraRenderer(
             publishStatus("건물 위치를 찾는 중이에요. 야외에서 건물과 주변 거리를 비춰주세요")
             return
         }
-        fun buildingHit(x: Float, y: Float): HitResult? = frame.hitTest(x, y).firstOrNull {
+        fun buildingHit(x: Float, y: Float): HitResult? = hitAtScreenPoint(frame, x, y).firstOrNull {
             val geometry = it.trackable as? StreetscapeGeometry
             geometry?.type == StreetscapeGeometry.Type.BUILDING &&
                 geometry.trackingState == TrackingState.TRACKING && abs(it.hitPose.yAxis[1]) < 0.5f
@@ -673,7 +695,7 @@ internal class WallCameraRenderer(
         updateStatus(message)
     }
 
-    private fun drawCamera(frame: Frame) = drawCameraQuad(frame, vertices, uv, false)
+    private fun drawCamera(frame: Frame) = drawCameraQuad(frame, vertices, false)
 
     private fun drawGlassBackdrop(frame: Frame, note: ProjectedMemo) {
         val c = note.corners
@@ -686,18 +708,21 @@ internal class WallCameraRenderer(
             glassVertices.put(2f * c[i * 2] / width - 1f)
             glassVertices.put(1f - 2f * c[i * 2 + 1] / height)
         }
-        drawCameraQuad(frame, glassVertices, glassUv, true)
+        drawCameraQuad(frame, glassVertices, true)
     }
 
-    private fun drawCameraQuad(frame: Frame, positions: java.nio.FloatBuffer, coordinates: java.nio.FloatBuffer, blur: Boolean) {
+    private fun drawCameraQuad(frame: Frame, positions: java.nio.FloatBuffer, blur: Boolean) {
         positions.position(0)
-        coordinates.position(0)
+        sampleVertices.position(0)
+        for (i in 0 until 8) sampleVertices.put(positions.get(i) / frameZoom)
+        sampleVertices.position(0)
+        uv.position(0)
         frame.transformCoordinates2d(
-            Coordinates2d.OPENGL_NORMALIZED_DEVICE_COORDINATES, positions,
-            Coordinates2d.TEXTURE_NORMALIZED, coordinates,
+            Coordinates2d.OPENGL_NORMALIZED_DEVICE_COORDINATES, sampleVertices,
+            Coordinates2d.TEXTURE_NORMALIZED, uv,
         )
         positions.position(0)
-        coordinates.position(0)
+        uv.position(0)
         panel.position(0)
         glUseProgram(program)
         glActiveTexture(GL_TEXTURE0)
@@ -708,7 +733,7 @@ internal class WallCameraRenderer(
         glEnableVertexAttribArray(uvAttribute)
         glEnableVertexAttribArray(panelAttribute)
         glVertexAttribPointer(positionAttribute, 2, GL_FLOAT, false, 0, positions)
-        glVertexAttribPointer(uvAttribute, 2, GL_FLOAT, false, 0, coordinates)
+        glVertexAttribPointer(uvAttribute, 2, GL_FLOAT, false, 0, uv)
         glVertexAttribPointer(panelAttribute, 2, GL_FLOAT, false, 0, panel)
         glDrawArrays(GL_TRIANGLE_STRIP, 0, 4)
         glDisableVertexAttribArray(positionAttribute)
