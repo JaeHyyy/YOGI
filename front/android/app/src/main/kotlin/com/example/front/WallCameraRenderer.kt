@@ -51,6 +51,7 @@ internal class WallCameraRenderer(
     private val hostRequested = AtomicBoolean(false)
     private val completed = ConcurrentLinkedQueue<() -> Unit>()
     private val resolved = mutableListOf<Pair<Anchor, WallMemo>>()
+    private val terrainAnchors = mutableSetOf<Anchor>()
     private var pending: Anchor? = null
     private var buildingId: String? = null
     private var buildingSaveEnabled = false
@@ -67,7 +68,7 @@ internal class WallCameraRenderer(
     private var saveFeedbackUntil = 0L
     private var saveButton: Pair<Boolean, String>? = null
     private var resolveStarted = false
-    private var resolvesRemaining = 0
+    private var resolvesRemaining = memos.size
     private var resolveStartedAt = 0L
     private var authorizationFailed = false
     private var width = 0
@@ -192,6 +193,7 @@ internal class WallCameraRenderer(
             while (true) (completed.poll() ?: break).invoke()
 
             val camera = frame.camera
+            if (draft == null) resolveBuildings(active, camera.trackingState == TrackingState.TRACKING)
             if (camera.trackingState != TrackingState.TRACKING) {
                 updateOverlay(emptyList())
                 updateTarget(false)
@@ -204,7 +206,9 @@ internal class WallCameraRenderer(
                     else updatePendingSave(SystemClock.elapsedRealtime())
                 }
                 if (handleSaveTimeout(SystemClock.elapsedRealtime())) return
-                if (!hosting && !saved && SystemClock.elapsedRealtime() >= saveFeedbackUntil) publishStatus(when (camera.trackingFailureReason) {
+                if (focusedBuilding) {
+                    publishStatus(buildingResolveFailure ?: "폰 위치를 잡는 중이에요. 건물에 가까이 갈 필요는 없어요")
+                } else if (!hosting && !saved && SystemClock.elapsedRealtime() >= saveFeedbackUntil) publishStatus(when (camera.trackingFailureReason) {
                     TrackingFailureReason.INSUFFICIENT_LIGHT -> "벽이 어두워요. 불을 켜거나 밝은 쪽을 비추세요"
                     TrackingFailureReason.EXCESSIVE_MOTION -> "폰을 너무 빨리 움직이고 있어요. 천천히 옆으로 움직이세요"
                     TrackingFailureReason.INSUFFICIENT_FEATURES -> "벽의 모서리, 무늬, 액자처럼 특징이 있는 곳을 비추세요"
@@ -225,13 +229,15 @@ internal class WallCameraRenderer(
             Matrix.multiplyMM(viewProjection, 0, projection, 0, view, 0)
             if (draft == null) {
                 startResolves(active)
-                resolveBuildings(active)
             } else if (buildingMode) {
                 updateBuildingPlacement(active, frame)
             } else updatePlacement(active, frame)
             placementInProgress = pending != null || placementScan != null || hosting || saved
             val eye = camera.pose.translation
-            val visible = resolved.mapNotNull { (anchor, memo) -> project(anchor, memo.photoPreview ?: memo.preview, eye, memo) }.toMutableList()
+            val visible = resolved.mapNotNull { (anchor, memo) ->
+                if (anchor in terrainAnchors && !canDisplayTerrainMemo(active, memo)) null
+                else project(anchor, memo.photoPreview ?: memo.preview, eye, memo)
+            }.toMutableList()
             if (focusedBuilding) updateFocusedBuildingStatus(active, eye, visible.singleOrNull())
             pending?.let { anchor -> draft?.let { project(anchor, it, eye) } }?.let(visible::add)
             if (frame.timestamp != 0L && glassBackdropEnabled) {
@@ -572,20 +578,24 @@ internal class WallCameraRenderer(
         }
     }
 
-    private fun resolveBuildings(active: Session) {
+    private fun resolveBuildings(active: Session, cameraTracking: Boolean) {
         if (pendingBuildings.isEmpty()) return
         val earth = active.earth
+        if (earth == null && !cameraTracking) return
         if (earth == null || earth.earthState != com.google.ar.core.Earth.EarthState.ENABLED) {
             repeat(pendingBuildings.size) { finishResolve() }
             pendingBuildings.clear()
             return
         }
-        if (earth.trackingState != TrackingState.TRACKING ||
-            earth.cameraGeospatialPose.horizontalAccuracy > 8.0 ||
-            earth.cameraGeospatialPose.orientationYawAccuracy > 10.0) return
-        for ((id, memo) in pendingBuildings) {
+        if (earth.trackingState != TrackingState.TRACKING) return
+        val devicePose = earth.cameraGeospatialPose
+        val iterator = pendingBuildings.iterator()
+        while (iterator.hasNext()) {
+            val (id, memo) = iterator.next()
             val parts = id.split(':')
             val terrain = parts.size == 9 && parts.last() == "terrain"
+            if (!terrain && (devicePose.horizontalAccuracy > 8.0 || devicePose.orientationYawAccuracy > 10.0)) continue
+            iterator.remove()
             val numbers = parts.drop(1).take(7).mapNotNull(String::toDoubleOrNull)
             if ((!terrain && parts.size != 8) || numbers.size != 7 || !numbers.all(Double::isFinite)) {
                 finishResolve()
@@ -600,6 +610,7 @@ internal class WallCameraRenderer(
                     earth.resolveAnchorOnTerrainAsync(numbers[0], numbers[1], numbers[2], x, y, z, w) { anchor, state ->
                         completed.add {
                             if (state == Anchor.TerrainAnchorState.SUCCESS && anchor != null) {
+                                terrainAnchors.add(anchor)
                                 resolved.add(anchor to memo)
                             }
                             if (state == Anchor.TerrainAnchorState.ERROR_NOT_AUTHORIZED) authorizationFailed = true
@@ -619,7 +630,15 @@ internal class WallCameraRenderer(
                 finishResolve()
             }
         }
-        pendingBuildings.clear()
+    }
+
+    private fun canDisplayTerrainMemo(active: Session, memo: WallMemo): Boolean {
+        val earth = active.earth?.takeIf { it.trackingState == TrackingState.TRACKING } ?: return false
+        val pose = earth.cameraGeospatialPose
+        val widthCm = if (memo.design == "strip") memo.sizeCm / 3 else memo.sizeCm
+        val large = widthCm >= 2000
+        return pose.horizontalAccuracy <= (if (large) 12.0 else 8.0) &&
+            pose.orientationYawAccuracy <= (if (large) 15.0 else 10.0)
     }
 
     private fun startResolves(active: Session) {
@@ -629,9 +648,8 @@ internal class WallCameraRenderer(
             publishStatus(if (mineOnly) "근처에 내가 붙인 메모가 없어요" else "근처에 벽에 붙인 메모가 없어요")
             return
         }
-        resolvesRemaining = memos.size
         resolveStartedAt = SystemClock.elapsedRealtime()
-        publishStatus("메모를 붙인 벽을 천천히 비춰보세요")
+        if (resolved.isEmpty()) publishStatus("메모를 붙인 벽을 천천히 비춰보세요")
         for ((id, memo) in memos) {
             if (id.startsWith("geo1:")) continue
             try {
@@ -666,17 +684,20 @@ internal class WallCameraRenderer(
 
     private fun updateFocusedBuildingStatus(active: Session, eye: FloatArray, projected: ProjectedMemo?) {
         buildingResolveFailure?.let { publishStatus(it); return }
-        val anchor = resolved.singleOrNull()?.first
-        if (anchor == null) {
+        val result = resolved.singleOrNull()
+        if (result == null) {
             val earth = active.earth
             val cameraPose = earth?.takeIf { it.trackingState == TrackingState.TRACKING }?.cameraGeospatialPose
             publishStatus(when {
                 cameraPose == null -> "내 위치와 방향을 잡는 중이에요"
-                cameraPose.horizontalAccuracy > 8.0 || cameraPose.orientationYawAccuracy > 10.0 ->
-                    "위치·방향이 아직 정확하지 않아요 (위치 ${cameraPose.horizontalAccuracy.toInt()}m · 방향 ${cameraPose.orientationYawAccuracy.toInt()}°)"
                 resolvesRemaining == 0 -> "저장한 건물 위치를 불러오지 못했어요"
                 else -> "Google에서 저장한 건물 위치를 불러오는 중이에요"
             })
+            return
+        }
+        val (anchor, memo) = result
+        if (anchor in terrainAnchors && !canDisplayTerrainMemo(active, memo)) {
+            publishStatus("건물 위치는 불러왔어요. 폰 위치와 방향이 더 정확해지면 표시돼요")
             return
         }
         if (anchor.trackingState != TrackingState.TRACKING) {
