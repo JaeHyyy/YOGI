@@ -86,6 +86,8 @@ internal class WallCameraRenderer(
     @Volatile var zoom = 1f
     private var frameZoom = 1f
     private var glassBackdropEnabled = true
+    @Volatile private var placementInProgress = false
+    val canChangeLens: Boolean get() = !placementInProgress && latestTap.get() == null
     private val view = FloatArray(16)
     private val projection = FloatArray(16)
     private val viewProjection = FloatArray(16)
@@ -225,6 +227,7 @@ internal class WallCameraRenderer(
             } else if (buildingMode) {
                 updateBuildingPlacement(active, frame)
             } else updatePlacement(active, frame)
+            placementInProgress = pending != null || placementScan != null || hosting || saved
             val eye = camera.pose.translation
             val visible = resolved.mapNotNull { (anchor, memo) -> project(anchor, memo.photoPreview ?: memo.preview, eye, memo) }.toMutableList()
             pending?.let { anchor -> draft?.let { project(anchor, it, eye) } }?.let(visible::add)

@@ -18,11 +18,14 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Typeface
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
 import android.net.Uri
 import android.opengl.GLSurfaceView
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
+import android.util.Log
 import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
@@ -36,7 +39,10 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Toast
 import com.google.ar.core.ArCoreApk
+import com.google.ar.core.CameraConfig
+import com.google.ar.core.CameraConfigFilter
 import com.google.ar.core.Config
 import com.google.ar.core.Session
 import java.io.ByteArrayInputStream
@@ -59,6 +65,9 @@ class WallArActivity : Activity() {
     private lateinit var surface: GLSurfaceView
     private lateinit var status: TextView
     private lateinit var renderer: WallCameraRenderer
+    private lateinit var wideButton: Button
+    private var refreshZoomControls: (() -> Unit)? = null
+    private var wideActive = false
     private val placement get() = intent.getBooleanExtra("placement", false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -169,10 +178,15 @@ class WallArActivity : Activity() {
                     val decrease = Button(context).apply { text = "−"; contentDescription = "축소" }
                     val reset = Button(context).apply { contentDescription = "기본 배율로 돌아가기" }
                     val increase = Button(context).apply { text = "+"; contentDescription = "확대" }
+                    wideButton = action("0.5×") { switchLens(wide = !wideActive) }.apply {
+                        visibility = View.GONE
+                    }
                     fun applyZoom(index: Int) {
                         current = index.coerceIn(levels.indices)
                         renderer.zoom = levels[current]
-                        reset.text = labels[current]
+                        reset.text = if (wideActive && current == 0) "0.5×" else if (wideActive) {
+                            listOf("0.5×", "0.75×", "1×", "1.5×")[current]
+                        } else labels[current]
                         decrease.isEnabled = current > 0
                         increase.isEnabled = current < levels.lastIndex
                     }
@@ -182,7 +196,9 @@ class WallArActivity : Activity() {
                     addView(decrease)
                     addView(reset)
                     addView(increase)
+                    addView(wideButton, LinearLayout.LayoutParams(dp(66), -2))
                     applyZoom(0)
+                    refreshZoomControls = { applyZoom(current) }
                 })
                 if (!placement && !focused) {
                     addView(action(if (mineOnly) "내 메모만 보는 중 · 전체 보기" else "내 메모만 보기") {
@@ -294,29 +310,97 @@ class WallArActivity : Activity() {
                     }
                     needsGeospatial = false
                 }
-                Session(this).also { created ->
-                    session = created
-                    created.configure(Config(created).apply {
-                        planeFindingMode = Config.PlaneFindingMode.VERTICAL
-                        cloudAnchorMode = Config.CloudAnchorMode.ENABLED
-                        focusMode = Config.FocusMode.AUTO
-                        if (needsGeospatial && created.isGeospatialModeSupported(Config.GeospatialMode.ENABLED)) {
-                            geospatialMode = Config.GeospatialMode.ENABLED
-                            streetscapeGeometryMode = Config.StreetscapeGeometryMode.ENABLED
-                        }
-                        if (created.isDepthModeSupported(Config.DepthMode.AUTOMATIC)) {
-                            depthMode = Config.DepthMode.AUTOMATIC
-                        }
-                    })
-                }
+                createArSession().also { session = it }
             }
             active.resume()
             renderer.session = active
             surface.onResume()
             surfaceRunning = true
         } catch (error: Exception) {
+            if (wideActive) {
+                intent.putExtra(WIDE_LENS, false)
+                Toast.makeText(this, "초광각 AR을 열 수 없어 기본 렌즈로 돌아가요", Toast.LENGTH_SHORT).show()
+                recreate()
+                return
+            }
             status.text = "AR 카메라를 시작할 수 없어요 (" + error.javaClass.simpleName + ")"
         }
+    }
+
+    private fun switchLens(wide: Boolean) {
+        if (placement && !renderer.canChangeLens) {
+            Toast.makeText(this, "렌즈는 메모 위치를 고르기 전에 바꿀 수 있어요", Toast.LENGTH_SHORT).show()
+            return
+        }
+        wideButton.isEnabled = false
+        intent.putExtra(WIDE_LENS, wide)
+        recreate()
+    }
+
+    private fun createArSession(): Session {
+        val created = Session(this)
+        try {
+            val standard = created.cameraConfig
+            val ultraWide = runCatching { findUltraWideConfig(created, standard) }.getOrNull()
+            wideActive = intent.getBooleanExtra(WIDE_LENS, false) && ultraWide != null
+            if (wideActive && ultraWide != null) {
+                try {
+                    created.cameraConfig = ultraWide
+                    check(!needsGeospatial || created.isGeospatialModeSupported(Config.GeospatialMode.ENABLED))
+                    configureArSession(created)
+                } catch (error: Exception) {
+                    Log.w("YogiWallAR", "Ultra-wide AR settings unavailable", error)
+                    wideActive = false
+                    created.cameraConfig = standard
+                    configureArSession(created)
+                }
+            } else {
+                configureArSession(created)
+            }
+            intent.putExtra(WIDE_LENS, wideActive)
+            wideButton.visibility = if (ultraWide != null) View.VISIBLE else View.GONE
+            wideButton.text = if (wideActive) "1×" else "0.5×"
+            wideButton.contentDescription = if (wideActive) "기본 렌즈" else "초광각 렌즈"
+            refreshZoomControls?.invoke()
+            return created
+        } catch (error: Exception) {
+            created.close()
+            throw error
+        }
+    }
+
+    private fun configureArSession(active: Session) {
+        active.configure(Config(active).apply {
+            planeFindingMode = Config.PlaneFindingMode.VERTICAL
+            cloudAnchorMode = Config.CloudAnchorMode.ENABLED
+            focusMode = Config.FocusMode.AUTO
+            if (needsGeospatial && active.isGeospatialModeSupported(Config.GeospatialMode.ENABLED)) {
+                geospatialMode = Config.GeospatialMode.ENABLED
+                streetscapeGeometryMode = Config.StreetscapeGeometryMode.ENABLED
+            }
+            if (active.isDepthModeSupported(Config.DepthMode.AUTOMATIC)) {
+                depthMode = Config.DepthMode.AUTOMATIC
+            }
+        })
+    }
+
+    private fun findUltraWideConfig(active: Session, standard: CameraConfig): CameraConfig? {
+        val manager = getSystemService(CameraManager::class.java) ?: return null
+        fun lensRatio(id: String): Float? = runCatching {
+            val info = manager.getCameraCharacteristics(id)
+            val sensor = info.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE) ?: return@runCatching null
+            val focal = info.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.minOrNull()
+            if (sensor.width > 0f) focal?.div(sensor.width) else null
+        }.getOrNull()
+        val standardRatio = lensRatio(standard.cameraId) ?: return null
+        val candidates = active.getSupportedCameraConfigs(
+            CameraConfigFilter(active).setFacingDirection(CameraConfig.FacingDirection.BACK),
+        )
+        return candidates.asSequence()
+            .filter { it.cameraId != standard.cameraId }
+            .mapNotNull { config -> lensRatio(config.cameraId)?.let { config to it } }
+            .filter { (_, ratio) -> ratio <= standardRatio * 0.70f }
+            .minByOrNull { (_, ratio) -> ratio }?.first
     }
 
     override fun onPause() {
@@ -467,6 +551,7 @@ class WallArActivity : Activity() {
 
     private companion object {
         const val CAMERA_REQUEST = 491
+        const val WIDE_LENS = "yogi.useUltraWideLens"
         const val LOCATION_REQUEST = 492
     }
 }
