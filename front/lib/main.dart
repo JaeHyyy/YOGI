@@ -81,7 +81,9 @@ class _CameraHomeScreenState extends State<CameraHomeScreen> {
     // 다음 프레임 후 카메라 시도 — UI 먼저 그림
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      if (!_usesWallAr) {
+      if (_usesWallAr) {
+        MemoStore.instance.warmNearby();
+      } else {
         _initCamera();
         if (MemoStore.instance.repository != null) _refreshNearby();
       }

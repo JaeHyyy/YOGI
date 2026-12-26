@@ -66,6 +66,7 @@ internal class WallCameraRenderer(
     private var saveButton: Pair<Boolean, String>? = null
     private var resolveStarted = false
     private var resolvesRemaining = 0
+    private var resolveStartedAt = 0L
     private var authorizationFailed = false
     private var width = 0
     private var height = 0
@@ -530,7 +531,10 @@ internal class WallCameraRenderer(
             if (now >= showTapErrorUntil) publishStatus(when {
                 readyToSave -> "외벽 위치를 잡았어요. 여기에 붙이기를 눌러주세요"
                 target -> "건물 외벽을 찾았어요. 붙일 자리를 탭하세요"
-                else -> "인식되는 건물 외벽을 가운데에 맞춰주세요"
+                active.getAllTrackables(StreetscapeGeometry::class.java).none {
+                    it.type == StreetscapeGeometry.Type.BUILDING && it.trackingState == TrackingState.TRACKING
+                } -> "주변 외벽 데이터를 찾지 못했어요. 작성 화면에서 지도로 위치를 지정할 수 있어요"
+                else -> "건물을 찾았어요. 외벽을 화면 가운데에 맞춰주세요"
             })
         }
         if (hostRequested.getAndSet(false) && readyToSave && id != null) {
@@ -552,14 +556,35 @@ internal class WallCameraRenderer(
             earth.cameraGeospatialPose.orientationYawAccuracy > 10.0) return
         for ((id, memo) in pendingBuildings) {
             val parts = id.split(':')
-            val numbers = parts.drop(1).mapNotNull(String::toDoubleOrNull)
-            if (parts.size == 8 && numbers.size == 7 && numbers.all(Double::isFinite)) {
-                runCatching {
-                    earth.createAnchor(numbers[0], numbers[1], numbers[2], numbers[3].toFloat(),
-                        numbers[4].toFloat(), numbers[5].toFloat(), numbers[6].toFloat())
-                }.getOrNull()?.let { resolved.add(it to memo) }
+            val terrain = parts.size == 9 && parts.last() == "terrain"
+            val numbers = parts.drop(1).take(7).mapNotNull(String::toDoubleOrNull)
+            if ((!terrain && parts.size != 8) || numbers.size != 7 || !numbers.all(Double::isFinite)) {
+                finishResolve()
+                continue
             }
-            finishResolve()
+            try {
+                val x = numbers[3].toFloat()
+                val y = numbers[4].toFloat()
+                val z = numbers[5].toFloat()
+                val w = numbers[6].toFloat()
+                if (terrain) {
+                    earth.resolveAnchorOnTerrainAsync(numbers[0], numbers[1], numbers[2], x, y, z, w) { anchor, state ->
+                        completed.add {
+                            if (state == Anchor.TerrainAnchorState.SUCCESS && anchor != null) {
+                                resolved.add(anchor to memo)
+                            }
+                            if (state == Anchor.TerrainAnchorState.ERROR_NOT_AUTHORIZED) authorizationFailed = true
+                            finishResolve()
+                        }
+                    }
+                } else {
+                    resolved.add(earth.createAnchor(numbers[0], numbers[1], numbers[2], x, y, z, w) to memo)
+                    finishResolve()
+                }
+            } catch (error: Exception) {
+                Log.w("YogiWallAR", "Could not resolve building anchor: " + error.javaClass.simpleName)
+                finishResolve()
+            }
         }
         pendingBuildings.clear()
     }
@@ -572,12 +597,14 @@ internal class WallCameraRenderer(
             return
         }
         resolvesRemaining = memos.size
+        resolveStartedAt = SystemClock.elapsedRealtime()
         publishStatus("메모를 붙인 벽을 천천히 비춰보세요")
         for ((id, memo) in memos) {
             if (id.startsWith("geo1:")) continue
             try {
                 active.resolveCloudAnchorAsync(id) { anchor, state ->
                     completed.add {
+                        Log.d("YogiWallAR", "Cloud anchor resolve: ${state.name} after ${SystemClock.elapsedRealtime() - resolveStartedAt}ms")
                         if (state == Anchor.CloudAnchorState.SUCCESS && anchor != null) {
                             resolved.add(anchor to memo)
                         }

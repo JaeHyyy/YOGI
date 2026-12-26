@@ -29,6 +29,7 @@ class MemoNote {
 }
 
 abstract interface class MemoRepository {
+  Future<void> prepare();
   Future<List<MemoNote>> mine();
   Future<List<MemoNote>> nearby(
     double latitude,
@@ -71,19 +72,51 @@ class MemoStore extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<void> warmNearby() async {
+    if (kIsWeb || repository == null) return;
+    final remote = repository!;
+    await Future.wait([
+      remote.prepare().then<void>((_) {}, onError: (Object _) {}),
+      () async {
+        try {
+          final permission = await Geolocator.checkPermission();
+          if (permission != LocationPermission.whileInUse &&
+              permission != LocationPermission.always) {
+            return;
+          }
+          await _nearbyPosition();
+        } catch (_) {
+          // A normal request will retry and display a helpful error.
+        }
+      }(),
+    ]);
+  }
+
   Future<List<MemoNote>> nearby({
     bool anchoredOnly = false,
     bool mineOnly = false,
   }) async {
     final remote = repository;
     if (remote == null) return notes;
-    final position = await currentMemoPosition();
-    return remote.nearby(
+    final timer = Stopwatch()..start();
+    late Position position;
+    await Future.wait<void>([
+      _nearbyPosition().then<void>((result) {
+        position = result;
+      }),
+      remote.prepare(),
+    ]);
+    final preparedMs = timer.elapsedMilliseconds;
+    final found = await remote.nearby(
       position.latitude,
       position.longitude,
       anchoredOnly: anchoredOnly,
       mineOnly: mineOnly,
     );
+    debugPrint(
+      'YOGI nearby: location/auth ${preparedMs}ms, loaded ${found.length} memos in ${timer.elapsedMilliseconds - preparedMs}ms',
+    );
+    return found;
   }
 
   Future<void> add({
@@ -136,6 +169,32 @@ class MemoStore extends ChangeNotifier {
 class MemoLocationException implements Exception {
   const MemoLocationException(this.message);
   final String message;
+}
+
+Future<Position>? _pendingNearbyPosition;
+Position? _recentNearbyPosition;
+
+Future<Position> _nearbyPosition() async {
+  final cached = _recentNearbyPosition;
+  if (cached != null &&
+      cached.accuracy <= 30 &&
+      DateTime.now().difference(cached.timestamp).abs() <=
+          const Duration(seconds: 5) &&
+      await Geolocator.isLocationServiceEnabled()) {
+    final permission = await Geolocator.checkPermission();
+    if (permission == LocationPermission.always ||
+        permission == LocationPermission.whileInUse) {
+      return cached;
+    }
+  }
+  final pending = _pendingNearbyPosition ??= currentMemoPosition();
+  try {
+    return _recentNearbyPosition = await pending;
+  } finally {
+    if (identical(_pendingNearbyPosition, pending)) {
+      _pendingNearbyPosition = null;
+    }
+  }
 }
 
 Future<Position> currentMemoPosition() async {

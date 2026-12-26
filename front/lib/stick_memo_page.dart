@@ -4,6 +4,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 
+import 'building_map_page.dart';
 import 'memo_store.dart';
 import 'memo_typeface.dart';
 import 'wall_ar.dart';
@@ -166,7 +167,7 @@ class _StickMemoPageState extends State<StickMemoPage> {
 
   void _clearPhoto() => setState(() => _photoBytes = null);
 
-  Future<void> _save() async {
+  Future<void> _save({bool useMap = false}) async {
     if (_saving) return;
     final text = _textController.text.trim();
     if (text.isEmpty && (!_strip || _photoBytes == null)) {
@@ -182,7 +183,17 @@ class _StickMemoPageState extends State<StickMemoPage> {
     final body = text.isEmpty ? "사진 네 컷" : text;
     setState(() => _saving = true);
     try {
-      if (WallAr.isAvailable && MemoStore.instance.repository != null) {
+      if (useMap) {
+        final location = await Navigator.of(context).push<String>(
+          MaterialPageRoute(builder: (_) => const BuildingMapPage()),
+        );
+        if (!mounted) return;
+        if (location == null) {
+          setState(() => _saving = false);
+          return;
+        }
+        _cloudAnchorId = location;
+      } else if (WallAr.isAvailable && MemoStore.instance.repository != null) {
         _cloudAnchorId ??= await WallAr.place(
           body,
           _sizeCm,
@@ -321,7 +332,7 @@ class _StickMemoPageState extends State<StickMemoPage> {
             : null,
         actions: [
           TextButton(
-            onPressed: _saving ? null : _save,
+            onPressed: _saving ? null : () => _save(),
             child: Text(
               _publishing
                   ? '메모 저장 중'
@@ -352,6 +363,12 @@ class _StickMemoPageState extends State<StickMemoPage> {
                 onChanged: _saving || _cloudAnchorId != null
                     ? null
                     : (value) => setState(() => _building = value),
+              ),
+            if (_building && _cloudAnchorId == null)
+              OutlinedButton.icon(
+                onPressed: _saving ? null : () => _save(useMap: true),
+                icon: const Icon(Icons.map_outlined),
+                label: const Text('지도에서 위치 지정'),
               ),
             Text(
               _strip

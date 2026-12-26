@@ -28,6 +28,9 @@ class SupabaseMemoRepository implements MemoRepository {
   }
 
   @override
+  Future<void> prepare() => _ensureSession();
+
+  @override
   Future<List<MemoNote>> mine() async {
     await _ensureSession();
     final rows = await _client
@@ -68,7 +71,10 @@ class SupabaseMemoRepository implements MemoRepository {
     bool privateOnly = false,
   }) async {
     final parts = cloudAnchorId?.split(':');
-    final geospatial = parts?.length == 8 && parts?.first == 'geo1';
+    final geospatial =
+        parts?.first == 'geo1' &&
+        (parts?.length == 8 ||
+            (parts?.length == 9 && parts?.last == 'terrain'));
     final position = geospatial ? null : await currentMemoPosition();
     final latitude = geospatial ? double.parse(parts![1]) : position!.latitude;
     final longitude = geospatial
