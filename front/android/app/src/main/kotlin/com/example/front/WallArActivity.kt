@@ -163,13 +163,26 @@ class WallArActivity : Activity() {
                 gravity = Gravity.CENTER
                 addView(LinearLayout(context).apply {
                     gravity = Gravity.CENTER
-                    val levels = listOf(1f to "1×", 1.5f to "1.5×", 2f to "2×", 3f to "3×")
-                    levels.forEach { (level, label) ->
-                        addView(action(label) {
-                            renderer.zoom = level
-                            for (i in 0 until childCount) getChildAt(i).isEnabled = levels[i].first != level
-                        }.apply { isEnabled = level != 1f })
+                    val levels = listOf(1f, 1.5f, 2f, 3f)
+                    val labels = listOf("1×", "1.5×", "2×", "3×")
+                    var current = 0
+                    val decrease = Button(context).apply { text = "−"; contentDescription = "축소" }
+                    val reset = Button(context).apply { contentDescription = "기본 배율로 돌아가기" }
+                    val increase = Button(context).apply { text = "+"; contentDescription = "확대" }
+                    fun applyZoom(index: Int) {
+                        current = index.coerceIn(levels.indices)
+                        renderer.zoom = levels[current]
+                        reset.text = labels[current]
+                        decrease.isEnabled = current > 0
+                        increase.isEnabled = current < levels.lastIndex
                     }
+                    decrease.setOnClickListener { applyZoom(current - 1) }
+                    reset.setOnClickListener { applyZoom(0) }
+                    increase.setOnClickListener { applyZoom(current + 1) }
+                    addView(decrease)
+                    addView(reset)
+                    addView(increase)
+                    applyZoom(0)
                 })
                 if (!placement && !focused) {
                     addView(action(if (mineOnly) "내 메모만 보는 중 · 전체 보기" else "내 메모만 보기") {
