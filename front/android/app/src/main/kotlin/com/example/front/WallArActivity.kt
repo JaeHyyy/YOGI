@@ -589,6 +589,7 @@ internal data class ProjectedMemo(
     val corners: FloatArray,
     val distance: Float,
     val memo: WallMemo?,
+    val provisional: Boolean,
 )
 
 private class MemoOverlay(
@@ -627,6 +628,12 @@ private class MemoOverlay(
     }
     @Volatile private var notes = emptyList<ProjectedMemo>()
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private val previewLabel = "위치 맞추는 중"
+    private val previewLabelBackground = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(32, 40, 52) }
+    private val previewLabelText = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
+        textSize = 12f * resources.displayMetrics.scaledDensity
+    }
     private val matrix = Matrix()
     private val source = FloatArray(8)
 
@@ -684,14 +691,30 @@ private class MemoOverlay(
                 val (x, y) = centerOf(note)
                 canvas.drawCircle(x, y, 12f * density, pinPaint)
                 canvas.drawCircle(x, y, 3f * density, pinCenter)
-                if (focused) highlightMemo(canvas, note)
+                if (note.provisional) drawPreviewLabel(canvas, note)
+                else if (focused) highlightMemo(canvas, note)
                 continue
             }
             if (mapNote(note)) {
+                paint.alpha = if (note.provisional) 160 else 255
                 canvas.drawBitmap(note.bitmap, matrix, paint)
             }
-            if (focused && note.memo != null) highlightMemo(canvas, note)
+            if (note.provisional) drawPreviewLabel(canvas, note)
+            else if (focused && note.memo != null) highlightMemo(canvas, note)
         }
+    }
+
+    private fun drawPreviewLabel(canvas: Canvas, note: ProjectedMemo) {
+        val (x, y) = centerOf(note)
+        if (x !in 0f..width.toFloat() || y !in 0f..height.toFloat()) return
+        val padding = 8f * density
+        val labelWidth = previewLabelText.measureText(previewLabel) + padding * 2
+        val left = (x - labelWidth / 2f).coerceIn(0f, (width - labelWidth).coerceAtLeast(0f))
+        val top = y + 12f * density
+        val baseline = top + padding - previewLabelText.ascent()
+        val bottom = baseline + previewLabelText.descent() + padding
+        canvas.drawRoundRect(left, top, left + labelWidth, bottom, padding, padding, previewLabelBackground)
+        canvas.drawText(previewLabel, left + padding, baseline, previewLabelText)
     }
 
     private fun highlightMemo(canvas: Canvas, note: ProjectedMemo) {

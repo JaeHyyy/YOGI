@@ -11,6 +11,7 @@ import com.google.ar.core.Anchor
 import com.google.ar.core.Coordinates2d
 import com.google.ar.core.DepthPoint
 import com.google.ar.core.Frame
+import com.google.ar.core.GeospatialPose
 import com.google.ar.core.HitResult
 import com.google.ar.core.HostCloudAnchorFuture
 import com.google.ar.core.Plane
@@ -246,17 +247,22 @@ internal class WallCameraRenderer(
             } else updatePlacement(active, frame)
             placementInProgress = pending != null || placementScan != null || hosting || saved
             val eye = camera.pose.translation
+            val devicePose = if (terrainAnchors.isEmpty() && !focusedBuilding) null
+                else active.earth?.takeIf { it.trackingState == TrackingState.TRACKING }?.cameraGeospatialPose
             val visible = resolved.mapNotNull { (anchor, memo) ->
-                if (anchor in terrainAnchors && !canDisplayTerrainMemo(active, memo)) null
-                else if (anchor in buildingAnchors && !isInBuildingRange(anchor, memo, eye)) null
-                else project(anchor, memo.photoPreview ?: memo.preview, eye, memo)
+                if (anchor in buildingAnchors && !isInBuildingRange(anchor, memo, eye)) return@mapNotNull null
+                val provisional = anchor in terrainAnchors && !hasPreciseLocation(devicePose, memo)
+                if (provisional && !canPreviewBuilding(devicePose, memo)) return@mapNotNull null
+                project(anchor, memo.photoPreview ?: memo.preview, eye, memo, provisional)
             }.toMutableList()
-            if (focusedBuilding) updateFocusedBuildingStatus(active, eye, visible.singleOrNull())
+            if (focusedBuilding) updateFocusedBuildingStatus(devicePose, eye, visible.singleOrNull())
             pending?.let { anchor -> draft?.let { project(anchor, it, eye) } }?.let(visible::add)
             if (frame.timestamp != 0L && glassBackdropEnabled) {
                 try {
                     for (note in visible) {
-                        if (note.memo?.design == "glass" || (note.memo == null && draftGlass)) drawGlassBackdrop(frame, note)
+                        if (!note.provisional && (note.memo?.design == "glass" || (note.memo == null && draftGlass))) {
+                            drawGlassBackdrop(frame, note)
+                        }
                     }
                 } catch (error: Exception) {
                     glassBackdropEnabled = false
@@ -689,17 +695,22 @@ internal class WallCameraRenderer(
         }
     }
 
-    private fun canDisplayTerrainMemo(active: Session, memo: WallMemo): Boolean {
-        val earth = active.earth?.takeIf { it.trackingState == TrackingState.TRACKING } ?: return false
-        val pose = earth.cameraGeospatialPose
-        val widthCm = if (memo.design == "strip") memo.sizeCm / 3 else memo.sizeCm
-        val large = widthCm >= 2000
+    private fun hasPreciseLocation(pose: GeospatialPose?, memo: WallMemo): Boolean {
+        if (pose == null) return false
+        val large = buildingWidthMeters(memo) >= 20f
         return pose.horizontalAccuracy <= (if (large) 12.0 else 8.0) &&
             pose.orientationYawAccuracy <= (if (large) 15.0 else 10.0)
     }
 
+    private fun canPreviewBuilding(pose: GeospatialPose?, memo: WallMemo): Boolean =
+        pose != null && buildingWidthMeters(memo) >= 20f &&
+            pose.horizontalAccuracy <= 50.0 && pose.orientationYawAccuracy <= 45.0
+
+    private fun buildingWidthMeters(memo: WallMemo): Float =
+        memo.sizeCm / if (memo.design == "strip") 300f else 100f
+
     private fun buildingRangeMeters(memo: WallMemo): Float {
-        val widthMeters = memo.sizeCm / if (memo.design == "strip") 300f else 100f
+        val widthMeters = buildingWidthMeters(memo)
         return when {
             widthMeters <= 1f -> 30f
             widthMeters <= 5f -> 30f + (widthMeters - 1f) * 17.5f
@@ -763,14 +774,12 @@ internal class WallCameraRenderer(
         )
     }
 
-    private fun updateFocusedBuildingStatus(active: Session, eye: FloatArray, projected: ProjectedMemo?) {
+    private fun updateFocusedBuildingStatus(devicePose: GeospatialPose?, eye: FloatArray, projected: ProjectedMemo?) {
         buildingResolveFailure?.let { publishStatus(it); return }
         val result = resolved.singleOrNull()
         if (result == null) {
-            val earth = active.earth
-            val cameraPose = earth?.takeIf { it.trackingState == TrackingState.TRACKING }?.cameraGeospatialPose
             publishStatus(when {
-                cameraPose == null -> "내 위치와 방향을 잡는 중이에요"
+                devicePose == null -> "내 위치와 방향을 잡는 중이에요"
                 resolvesRemaining == 0 -> "저장한 건물 위치를 불러오지 못했어요"
                 awaitingElevation > 0 -> "이 좌표의 지면 높이를 공개 지형 데이터에서 찾고 있어요"
                 else -> "저장한 건물 위치를 불러오는 중이에요"
@@ -778,13 +787,7 @@ internal class WallCameraRenderer(
             return
         }
         val (anchor, memo) = result
-        if (anchor in terrainAnchors && !canDisplayTerrainMemo(active, memo)) {
-            val earth = active.earth?.takeIf { it.trackingState == TrackingState.TRACKING }
-            val accuracy = earth?.cameraGeospatialPose
-            publishStatus(if (accuracy == null) "건물 좌표는 찾았어요. 폰 위치·방향을 다시 잡는 중이에요"
-                else "건물 좌표는 찾았어요. 폰 위치 오차 약 ${accuracy.horizontalAccuracy.toInt()}m · 방향 오차 약 ${accuracy.orientationYawAccuracy.toInt()}°")
-            return
-        }
+        val waitingForLocation = anchor in terrainAnchors && !hasPreciseLocation(devicePose, memo)
         if (anchor.trackingState != TrackingState.TRACKING) {
             publishStatus("건물 위치를 찾았어요. 카메라가 그 위치를 추적하는 중이에요")
             return
@@ -795,7 +798,7 @@ internal class WallCameraRenderer(
             publishStatus("메모 표시 거리 밖이에요. 현재 약 ${distance}m · 최대 ${range}m")
             return
         }
-        if (!isFacingViewer(anchor.pose, eye)) {
+        if (!waitingForLocation && !isFacingViewer(anchor.pose, eye)) {
             publishStatus("메모 뒷면 쪽에 있어요. 지도에서 고른 보는 자리 쪽으로 이동해주세요")
             return
         }
@@ -803,6 +806,12 @@ internal class WallCameraRenderer(
         val inView = c != null && (0..3).minOf { c[it * 2] } <= width && (0..3).maxOf { c[it * 2] } >= 0f &&
             (0..3).minOf { c[it * 2 + 1] } <= height && (0..3).maxOf { c[it * 2 + 1] } >= 0f
         publishStatus(when {
+            inView && projected?.provisional == true -> if (anchor in approximateTerrainAnchors)
+                "미리보기 · 위치 맞추는 중 · 추정 높이 Mapzen / USGS"
+            else "미리보기 · 위치 맞추는 중"
+            waitingForLocation && devicePose != null ->
+                "위치 맞추는 중 · 폰 위치 오차 약 ${devicePose.horizontalAccuracy.toInt()}m · 방향 오차 약 ${devicePose.orientationYawAccuracy.toInt()}°"
+            waitingForLocation -> "건물 좌표는 찾았어요. 폰 위치와 방향을 잡는 중이에요"
             !inView -> "메모 위치를 찾았지만 화면 밖이에요. 건물 전체를 비춰주세요 (약 ${distance}m)"
             anchor in approximateTerrainAnchors -> "추정 높이로 표시 중 · Mapzen / USGS. 메모를 눌러 열어보세요"
             else -> "메모를 찾았어요. 눌러서 열어보세요"
@@ -815,7 +824,9 @@ internal class WallCameraRenderer(
             normal[2] * (eye[2] - pose.tz()) > 0f
     }
 
-    private fun project(anchor: Anchor, bitmap: Bitmap, eye: FloatArray, memo: WallMemo? = null): ProjectedMemo? {
+    private fun project(
+        anchor: Anchor, bitmap: Bitmap, eye: FloatArray, memo: WallMemo? = null, provisional: Boolean = false,
+    ): ProjectedMemo? {
         if (anchor.trackingState != TrackingState.TRACKING) return null
         val pose: Pose = anchor.pose
         val n = pose.yAxis
@@ -848,7 +859,7 @@ internal class WallCameraRenderer(
             corners[i * 2] = (clip[0] / clip[3] + 1f) * width / 2f
             corners[i * 2 + 1] = (1f - clip[1] / clip[3]) * height / 2f
         }
-        return ProjectedMemo(bitmap, corners, deltaX * deltaX + deltaY * deltaY + deltaZ * deltaZ, memo)
+        return ProjectedMemo(bitmap, corners, deltaX * deltaX + deltaY * deltaY + deltaZ * deltaZ, memo, provisional)
     }
 
     private fun publishStatus(message: String) {
