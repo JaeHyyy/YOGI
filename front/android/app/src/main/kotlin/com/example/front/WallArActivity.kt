@@ -55,6 +55,8 @@ import javax.net.ssl.HttpsURLConnection
 
 class WallArActivity : Activity() {
     private val thumbnails = Executors.newFixedThreadPool(2)
+    private val elevationWorker = Executors.newSingleThreadExecutor()
+    private val elevation by lazy { TerrainElevation(assets) }
     private var buildingMode = false
     private var needsGeospatial = false
     private var locationRequested = false
@@ -121,6 +123,7 @@ class WallArActivity : Activity() {
                     }
                 }
             },
+            lookupGroundAltitude = ::lookupGroundAltitude,
             updateTarget = overlay::showTarget,
             updateSaveButton = { enabled, label -> runOnUiThread {
                 saveAction?.isEnabled = enabled
@@ -414,6 +417,7 @@ class WallArActivity : Activity() {
 
     override fun onDestroy() {
         thumbnails.shutdownNow()
+        elevationWorker.shutdownNow()
         renderer.session = null
         session?.close()
         session = null
@@ -425,6 +429,19 @@ class WallArActivity : Activity() {
             if (isFinishing || isDestroyed) return@runOnUiThread
             setResult(RESULT_OK, Intent().putExtra("result", value))
             finish()
+        }
+    }
+
+    private fun lookupGroundAltitude(latitude: Double, longitude: Double, onResult: (Double?) -> Unit) {
+        try {
+            elevationWorker.execute {
+                val altitude = runCatching { elevation.groundAltitude(latitude, longitude) }
+                    .onFailure { error -> Log.w("YogiWallAR", "Terrain tile lookup failed", error) }
+                    .getOrNull()
+                onResult(altitude)
+            }
+        } catch (_: RejectedExecutionException) {
+            onResult(null)
         }
     }
 

@@ -57,6 +57,8 @@ class MemoStore extends ChangeNotifier {
   MemoRepository? repository;
   final List<MemoNote> _notes = [];
   int _revision = 0;
+  Future<List<MemoNote>?>? _startupNearby;
+  DateTime? _startupNearbyStarted;
 
   List<MemoNote> get notes => List.unmodifiable(_notes);
 
@@ -72,24 +74,26 @@ class MemoStore extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> warmNearby() async {
-    if (kIsWeb || repository == null) return;
-    final remote = repository!;
-    await Future.wait([
-      remote.prepare().then<void>((_) {}, onError: (Object _) {}),
-      () async {
-        try {
-          final permission = await Geolocator.checkPermission();
-          if (permission != LocationPermission.whileInUse &&
-              permission != LocationPermission.always) {
-            return;
-          }
-          await _nearbyPosition();
-        } catch (_) {
-          // A normal request will retry and display a helpful error.
-        }
-      }(),
-    ]);
+  void warmNearby() {
+    final remote = repository;
+    if (kIsWeb || remote == null) return;
+    _startupNearbyStarted = DateTime.now();
+    _startupNearby = _prefetchStartupNearby(remote);
+  }
+
+  Future<List<MemoNote>?> _prefetchStartupNearby(MemoRepository remote) async {
+    try {
+      final permission = await Geolocator.checkPermission();
+      if (permission != LocationPermission.whileInUse &&
+          permission != LocationPermission.always) {
+        await remote.prepare();
+        return null;
+      }
+      return await _loadNearby(remote, anchoredOnly: true, mineOnly: false);
+    } catch (_) {
+      // The foreground request handles errors and can request permission.
+      return null;
+    }
   }
 
   Future<List<MemoNote>> nearby({
@@ -98,15 +102,39 @@ class MemoStore extends ChangeNotifier {
   }) async {
     final remote = repository;
     if (remote == null) return notes;
+    final prefetched = _startupNearby;
+    final started = _startupNearbyStarted;
+    if (anchoredOnly && !mineOnly && prefetched != null && started != null) {
+      final revision = _revision;
+      _startupNearby = null;
+      if (DateTime.now().difference(started).abs() <=
+          const Duration(seconds: 20)) {
+        final found = await prefetched;
+        if (found != null && revision == _revision) return found;
+      }
+    }
+    return _loadNearby(remote, anchoredOnly: anchoredOnly, mineOnly: mineOnly);
+  }
+
+  Future<List<MemoNote>> _loadNearby(
+    MemoRepository remote, {
+    required bool anchoredOnly,
+    required bool mineOnly,
+  }) async {
     final timer = Stopwatch()..start();
     late Position position;
+    late int locationMs;
+    late int authMs;
     await Future.wait<void>([
       _nearbyPosition().then<void>((result) {
         position = result;
+        locationMs = timer.elapsedMilliseconds;
       }),
-      remote.prepare(),
+      remote.prepare().then<void>((_) {
+        authMs = timer.elapsedMilliseconds;
+      }),
     ]);
-    final preparedMs = timer.elapsedMilliseconds;
+    final startedRequest = timer.elapsedMilliseconds;
     final found = await remote.nearby(
       position.latitude,
       position.longitude,
@@ -114,7 +142,8 @@ class MemoStore extends ChangeNotifier {
       mineOnly: mineOnly,
     );
     debugPrint(
-      'YOGI nearby: location/auth ${preparedMs}ms, loaded ${found.length} memos in ${timer.elapsedMilliseconds - preparedMs}ms',
+      'YOGI nearby: location ${locationMs}ms, auth ${authMs}ms, '
+      'query and photos ${timer.elapsedMilliseconds - startedRequest}ms, ${found.length} memos',
     );
     return found;
   }
@@ -153,6 +182,7 @@ class MemoStore extends ChangeNotifier {
             privateOnly: privateOnly,
           );
     _revision++;
+    _startupNearby = null;
     _notes.removeWhere((existing) => existing.id == note.id);
     _notes.insert(0, note);
     notifyListeners();
@@ -161,6 +191,7 @@ class MemoStore extends ChangeNotifier {
   Future<void> remove(MemoNote note) async {
     await repository?.remove(note);
     _revision++;
+    _startupNearby = null;
     _notes.removeWhere((existing) => existing.id == note.id);
     notifyListeners();
   }

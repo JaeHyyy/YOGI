@@ -49,3 +49,10 @@ Android에서 메모를 작성하고 카메라로 벽 주변을 비춘 뒤 원�
 포스트잇이 나타나면 위치를 여러 각도에서 스캔한 뒤 **이 자리에 붙이기**를 누릅니다.
 두 번째 휴대폰에 같은 APK를 설치하고 그 벽을 비춰 같은 지점에 표시되는지 확인합니다.
 위치 권한은 근처 앵커를 검색하는 데 쓰이며, 화면에 그리는 위치는 ARCore가 정합니다.
+
+## 지도 건물 메모의 추정 높이
+
+ARCore가 지도 좌표의 지면 데이터를 지원하지 않으면 Mapzen Terrain Tiles의 주변 고도 표본을 사용합니다. 지면의 추정값에 사용자가 선택한 높이를 더합니다. 경사지나 높은 건물이 밀집한 곳에서는 층 위치에 오차가 생길 수 있습니다.
+
+- [Mapzen Terrain Tiles on AWS](https://registry.opendata.aws/terrain-tiles/) 및 [원본 지형 데이터 출처](https://github.com/tilezen/joerd/blob/master/docs/attribution.md). SRTM, GMTED2010, 3DEP 자료는 미국 지질조사국(USGS)이 제공합니다.
+- [NGA EGM96 지오이드](https://github.com/OSGeo/PROJ-data/blob/master/us_nga/us_nga_README.txt)는 공개 데이터입니다. [OSGeo 15분 격자](https://download.osgeo.org/proj/vdatum/egm96_15/egm96_15.gtx)를 1도 간격으로 표본화해 평균 해수면 기준 고도를 WGS84 타원체 기준으로 보정합니다.

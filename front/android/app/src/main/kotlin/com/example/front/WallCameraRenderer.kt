@@ -40,6 +40,7 @@ internal class WallCameraRenderer(
     private val mineOnly: Boolean,
     private val focused: Boolean,
     private val updateOverlay: (List<ProjectedMemo>) -> Unit,
+    private val lookupGroundAltitude: (Double, Double, (Double?) -> Unit) -> Unit,
     private val updateTarget: (Boolean) -> Unit,
     private val updateSaveButton: (Boolean, String) -> Unit,
     private val updateScanPoints: (List<Pair<Float, Float>>) -> Unit,
@@ -52,6 +53,10 @@ internal class WallCameraRenderer(
     private val completed = ConcurrentLinkedQueue<() -> Unit>()
     private val resolved = mutableListOf<Pair<Anchor, WallMemo>>()
     private val terrainAnchors = mutableSetOf<Anchor>()
+    private val approximateTerrainAnchors = mutableSetOf<Anchor>()
+    private data class EstimatedBuilding(val coordinates: List<Double>, val memo: WallMemo)
+    private val pendingEstimates = mutableListOf<EstimatedBuilding>()
+    private var awaitingElevation = 0
     private val buildingAnchors = mutableSetOf<Anchor>()
     private var pending: Anchor? = null
     private var buildingId: String? = null
@@ -71,6 +76,7 @@ internal class WallCameraRenderer(
     private var resolveStarted = false
     private var resolvesRemaining = memos.size
     private var resolveStartedAt = 0L
+    private val rendererCreatedAt = SystemClock.elapsedRealtime()
     private var authorizationFailed = false
     private var width = 0
     private var height = 0
@@ -586,15 +592,34 @@ internal class WallCameraRenderer(
     }
 
     private fun resolveBuildings(active: Session, cameraTracking: Boolean) {
-        if (pendingBuildings.isEmpty()) return
+        if (pendingBuildings.isEmpty() && pendingEstimates.isEmpty()) return
         val earth = active.earth
         if (earth == null && !cameraTracking) return
         if (earth == null || earth.earthState != com.google.ar.core.Earth.EarthState.ENABLED) {
-            repeat(pendingBuildings.size) { finishResolve() }
+            repeat(pendingBuildings.size + pendingEstimates.size) { finishResolve() }
             pendingBuildings.clear()
+            pendingEstimates.clear()
             return
         }
         if (earth.trackingState != TrackingState.TRACKING) return
+        for ((coordinates, memo) in pendingEstimates) {
+            try {
+                val anchor = earth.createAnchor(
+                    coordinates[0], coordinates[1], coordinates[2],
+                    coordinates[3].toFloat(), coordinates[4].toFloat(),
+                    coordinates[5].toFloat(), coordinates[6].toFloat(),
+                )
+                terrainAnchors.add(anchor)
+                approximateTerrainAnchors.add(anchor)
+                buildingAnchors.add(anchor)
+                resolved.add(anchor to memo)
+            } catch (error: Exception) {
+                Log.w("YogiWallAR", "Could not create estimated building anchor", error)
+                buildingResolveFailure = "추정 높이를 찾았지만 메모 위치를 잡지 못했어요"
+            }
+            finishResolve()
+        }
+        pendingEstimates.clear()
         val devicePose = earth.cameraGeospatialPose
         val iterator = pendingBuildings.iterator()
         while (iterator.hasNext()) {
@@ -616,6 +641,11 @@ internal class WallCameraRenderer(
                 if (terrain) {
                     earth.resolveAnchorOnTerrainAsync(numbers[0], numbers[1], numbers[2], x, y, z, w) { anchor, state ->
                         completed.add {
+                            Log.d("YogiWallAR", "Terrain anchor resolve: ${state.name}")
+                            if (state == Anchor.TerrainAnchorState.ERROR_UNSUPPORTED_LOCATION) {
+                                resolveEstimatedBuilding(numbers, memo)
+                                return@add
+                            }
                             if (state == Anchor.TerrainAnchorState.SUCCESS && anchor != null) {
                                 terrainAnchors.add(anchor)
                                 buildingAnchors.add(anchor)
@@ -638,6 +668,23 @@ internal class WallCameraRenderer(
             } catch (error: Exception) {
                 Log.w("YogiWallAR", "Could not resolve building anchor: " + error.javaClass.simpleName)
                 finishResolve()
+            }
+        }
+    }
+
+    private fun resolveEstimatedBuilding(relativeCoordinates: List<Double>, memo: WallMemo) {
+        awaitingElevation++
+        lookupGroundAltitude(relativeCoordinates[0], relativeCoordinates[1]) { altitude ->
+            completed.add {
+                awaitingElevation--
+                if (altitude != null) {
+                    val coordinates = relativeCoordinates.toMutableList()
+                    coordinates[2] += altitude
+                    pendingEstimates.add(EstimatedBuilding(coordinates, memo))
+                } else {
+                    buildingResolveFailure = "이 지도 위치의 지면 높이를 확인할 수 없어요"
+                    finishResolve()
+                }
             }
         }
     }
@@ -681,6 +728,7 @@ internal class WallCameraRenderer(
             return
         }
         resolveStartedAt = SystemClock.elapsedRealtime()
+        Log.d("YogiWallAR", "Camera tracking ready in ${resolveStartedAt - rendererCreatedAt}ms, ${memos.size} memos")
         if (resolved.isEmpty()) publishStatus("메모를 붙인 벽을 천천히 비춰보세요")
         for ((id, memo) in memos) {
             if (id.startsWith("geo1:")) continue
@@ -706,11 +754,12 @@ internal class WallCameraRenderer(
         if (focusedBuilding) return
         if (resolved.isNotEmpty()) publishStatus(
             if (focused) "위치를 찾았어요. 붙인 벽을 화면 가운데에 맞춰주세요"
+            else if (approximateTerrainAnchors.isNotEmpty()) "일부 메모는 추정 높이로 표시돼요 · Mapzen / USGS"
             else "벽의 포스트잇을 탭하면 글과 사진을 볼 수 있어요",
         )
         else if (resolvesRemaining == 0) publishStatus(
             if (authorizationFailed) "공유 AR을 쓰려면 Google Cloud에서 YOGI 앱을 등록해야 해요"
-            else "메모 위치를 찾지 못했어요. 벽을 비춘 뒤 화면을 다시 열어주세요",
+            else buildingResolveFailure ?: "메모 위치를 찾지 못했어요. 벽을 비춘 뒤 화면을 다시 열어주세요",
         )
     }
 
@@ -723,7 +772,8 @@ internal class WallCameraRenderer(
             publishStatus(when {
                 cameraPose == null -> "내 위치와 방향을 잡는 중이에요"
                 resolvesRemaining == 0 -> "저장한 건물 위치를 불러오지 못했어요"
-                else -> "Google에서 저장한 건물 위치를 불러오는 중이에요"
+                awaitingElevation > 0 -> "이 좌표의 지면 높이를 공개 지형 데이터에서 찾고 있어요"
+                else -> "저장한 건물 위치를 불러오는 중이에요"
             })
             return
         }
@@ -752,8 +802,11 @@ internal class WallCameraRenderer(
         val c = projected?.corners
         val inView = c != null && (0..3).minOf { c[it * 2] } <= width && (0..3).maxOf { c[it * 2] } >= 0f &&
             (0..3).minOf { c[it * 2 + 1] } <= height && (0..3).maxOf { c[it * 2 + 1] } >= 0f
-        publishStatus(if (inView) "메모를 찾았어요. 눌러서 열어보세요"
-            else "메모 위치를 찾았지만 화면 밖이에요. 건물 전체를 비춰주세요 (약 ${distance}m)")
+        publishStatus(when {
+            !inView -> "메모 위치를 찾았지만 화면 밖이에요. 건물 전체를 비춰주세요 (약 ${distance}m)"
+            anchor in approximateTerrainAnchors -> "추정 높이로 표시 중 · Mapzen / USGS. 메모를 눌러 열어보세요"
+            else -> "메모를 찾았어요. 눌러서 열어보세요"
+        })
     }
 
     private fun isFacingViewer(pose: Pose, eye: FloatArray): Boolean {
