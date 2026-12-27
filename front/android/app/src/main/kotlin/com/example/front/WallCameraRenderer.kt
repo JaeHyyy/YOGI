@@ -52,6 +52,7 @@ internal class WallCameraRenderer(
     private val completed = ConcurrentLinkedQueue<() -> Unit>()
     private val resolved = mutableListOf<Pair<Anchor, WallMemo>>()
     private val terrainAnchors = mutableSetOf<Anchor>()
+    private val buildingAnchors = mutableSetOf<Anchor>()
     private var pending: Anchor? = null
     private var buildingId: String? = null
     private var buildingSaveEnabled = false
@@ -207,7 +208,12 @@ internal class WallCameraRenderer(
                 }
                 if (handleSaveTimeout(SystemClock.elapsedRealtime())) return
                 if (focusedBuilding) {
-                    publishStatus(buildingResolveFailure ?: "폰 위치를 잡는 중이에요. 건물에 가까이 갈 필요는 없어요")
+                    publishStatus(buildingResolveFailure ?: when (camera.trackingFailureReason) {
+                        TrackingFailureReason.INSUFFICIENT_LIGHT -> "폰 위치 확인 중 · 주변이 너무 어두워요"
+                        TrackingFailureReason.EXCESSIVE_MOTION -> "폰 위치 확인 중 · 폰을 조금 더 천천히 움직여주세요"
+                        TrackingFailureReason.INSUFFICIENT_FEATURES -> "폰 위치 확인 중 · 가까운 창틀이나 벽 모서리를 잠깐 비춰주세요"
+                        else -> "폰 위치 확인 중 · 저장된 건물 메모를 아직 표시할 수 없어요"
+                    })
                 } else if (!hosting && !saved && SystemClock.elapsedRealtime() >= saveFeedbackUntil) publishStatus(when (camera.trackingFailureReason) {
                     TrackingFailureReason.INSUFFICIENT_LIGHT -> "벽이 어두워요. 불을 켜거나 밝은 쪽을 비추세요"
                     TrackingFailureReason.EXCESSIVE_MOTION -> "폰을 너무 빨리 움직이고 있어요. 천천히 옆으로 움직이세요"
@@ -236,6 +242,7 @@ internal class WallCameraRenderer(
             val eye = camera.pose.translation
             val visible = resolved.mapNotNull { (anchor, memo) ->
                 if (anchor in terrainAnchors && !canDisplayTerrainMemo(active, memo)) null
+                else if (anchor in buildingAnchors && !isInBuildingRange(anchor, memo, eye)) null
                 else project(anchor, memo.photoPreview ?: memo.preview, eye, memo)
             }.toMutableList()
             if (focusedBuilding) updateFocusedBuildingStatus(active, eye, visible.singleOrNull())
@@ -611,6 +618,7 @@ internal class WallCameraRenderer(
                         completed.add {
                             if (state == Anchor.TerrainAnchorState.SUCCESS && anchor != null) {
                                 terrainAnchors.add(anchor)
+                                buildingAnchors.add(anchor)
                                 resolved.add(anchor to memo)
                             }
                             if (state == Anchor.TerrainAnchorState.ERROR_NOT_AUTHORIZED) authorizationFailed = true
@@ -622,7 +630,9 @@ internal class WallCameraRenderer(
                         }
                     }
                 } else {
-                    resolved.add(earth.createAnchor(numbers[0], numbers[1], numbers[2], x, y, z, w) to memo)
+                    val anchor = earth.createAnchor(numbers[0], numbers[1], numbers[2], x, y, z, w)
+                    buildingAnchors.add(anchor)
+                    resolved.add(anchor to memo)
                     finishResolve()
                 }
             } catch (error: Exception) {
@@ -639,6 +649,28 @@ internal class WallCameraRenderer(
         val large = widthCm >= 2000
         return pose.horizontalAccuracy <= (if (large) 12.0 else 8.0) &&
             pose.orientationYawAccuracy <= (if (large) 15.0 else 10.0)
+    }
+
+    private fun buildingRangeMeters(memo: WallMemo): Float {
+        val widthMeters = memo.sizeCm / if (memo.design == "strip") 300f else 100f
+        return when {
+            widthMeters <= 1f -> 30f
+            widthMeters <= 5f -> 30f + (widthMeters - 1f) * 17.5f
+            widthMeters <= 20f -> 100f + (widthMeters - 5f) * (200f / 15f)
+            else -> (300f + (widthMeters - 20f) * 5f).coerceAtMost(500f)
+        }
+    }
+
+    private fun buildingDistanceSquared(pose: Pose, eye: FloatArray): Float {
+        val x = pose.tx() - eye[0]
+        val z = pose.tz() - eye[2]
+        return x * x + z * z
+    }
+
+    private fun isInBuildingRange(anchor: Anchor, memo: WallMemo, eye: FloatArray): Boolean {
+        if (anchor.trackingState != TrackingState.TRACKING) return false
+        val range = buildingRangeMeters(memo)
+        return buildingDistanceSquared(anchor.pose, eye) <= range * range
     }
 
     private fun startResolves(active: Session) {
@@ -697,11 +729,20 @@ internal class WallCameraRenderer(
         }
         val (anchor, memo) = result
         if (anchor in terrainAnchors && !canDisplayTerrainMemo(active, memo)) {
-            publishStatus("건물 위치는 불러왔어요. 폰 위치와 방향이 더 정확해지면 표시돼요")
+            val earth = active.earth?.takeIf { it.trackingState == TrackingState.TRACKING }
+            val accuracy = earth?.cameraGeospatialPose
+            publishStatus(if (accuracy == null) "건물 좌표는 찾았어요. 폰 위치·방향을 다시 잡는 중이에요"
+                else "건물 좌표는 찾았어요. 폰 위치 오차 약 ${accuracy.horizontalAccuracy.toInt()}m · 방향 오차 약 ${accuracy.orientationYawAccuracy.toInt()}°")
             return
         }
         if (anchor.trackingState != TrackingState.TRACKING) {
             publishStatus("건물 위치를 찾았어요. 카메라가 그 위치를 추적하는 중이에요")
+            return
+        }
+        val distance = sqrt(buildingDistanceSquared(anchor.pose, eye)).toInt()
+        val range = buildingRangeMeters(memo).toInt()
+        if (!isInBuildingRange(anchor, memo, eye)) {
+            publishStatus("메모 표시 거리 밖이에요. 현재 약 ${distance}m · 최대 ${range}m")
             return
         }
         if (!isFacingViewer(anchor.pose, eye)) {
@@ -712,7 +753,7 @@ internal class WallCameraRenderer(
         val inView = c != null && (0..3).minOf { c[it * 2] } <= width && (0..3).maxOf { c[it * 2] } >= 0f &&
             (0..3).minOf { c[it * 2 + 1] } <= height && (0..3).maxOf { c[it * 2 + 1] } >= 0f
         publishStatus(if (inView) "메모를 찾았어요. 눌러서 열어보세요"
-            else "메모 위치를 찾았지만 화면 밖이에요. 지도에서 찍은 높이 쪽을 비춰주세요")
+            else "메모 위치를 찾았지만 화면 밖이에요. 건물 전체를 비춰주세요 (약 ${distance}m)")
     }
 
     private fun isFacingViewer(pose: Pose, eye: FloatArray): Boolean {
